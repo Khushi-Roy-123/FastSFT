@@ -1,0 +1,61 @@
+{
+  "label": "ext_grpo_r2_150_math500",
+  "num_examples_total": 500,
+  "num_examples_boxed_eval": 500,
+  "strict_correct": 192,
+  "strict_accuracy_pct": 38.4,
+  "strict_ci95_pct": [
+    34.24,
+    42.74
+  ],
+  "norm_correct": 200,
+  "norm_accuracy_pct": 40.0,
+  "norm_ci95_pct": [
+    35.8,
+    44.35
+  ],
+  "boxed_rate_all_pct": 90.0,
+  "boxed_rate_on_boxed_pct": 90.0,
+  "eos_stop_rate_pct": 90.2,
+  "hit_max_tokens_count": 49,
+  "mean_gen_tokens": 413.9,
+  "median_gen_tokens": 326,
+  "p95_gen_tokens": 1024,
+  "elapsed_sec": 905.24,
+  "tokens_per_sec": 228.6,
+  "peak_vram_gb": 3.311,
+  "adapter": "outputs/runs/grpo_r2_300/checkpoints/checkpoint-150",
+  "eval_file": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/external/math500_test.jsonl",
+  "backend": "unsloth",
+  "load_in_4bit": true,
+  "max_new_tokens": 1024,
+  "paired_vs_ref": {
+    "ref": "outputs/benchmarks/ext_grpo200_math500/sft_predictions.jsonl",
+    "correct_strict": {
+      "n": 500,
+      "new_only": 17,
+      "ref_only": 29,
+      "both": 175,
+      "neither": 279,
+      "delta_pp": -2.4,
+      "delta_ci95_pp": [
+        -5.05,
+        0.25
+      ],
+      "mcnemar_p": 0.10380535550410741
+    },
+    "correct_norm": {
+      "n": 500,
+      "new_only": 19,
+      "ref_only": 29,
+      "both": 181,
+      "neither": 271,
+      "delta_pp": -2.0,
+      "delta_ci95_pp": [
+        -4.71,
+        0.71
+      ],
+      "mcnemar_p": 0.19341265286193732
+    }
+  }
+}

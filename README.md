@@ -18,12 +18,13 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
 | `pilot_8gb_1k_v2` (0.32 ep QLoRA) | 36.8% (184) | 38.4% (192) | 90.4% | 90.8% | 398.4 |
 | `train50k_1ep_r16` (1.0 ep QLoRA) | 37.0% (185) | 38.6% (193) | **92.6%** | **93.0%** | **394.0** |
 | **`grpo_1ep_sft_250` (`checkpoint-200`)** | **40.8% (204)** | **42.0% (210)** | 90.2% | 90.6% | 406.7 |
+| `grpo_r2_300` (`checkpoint-150`, `beta=0.0`) | 38.4% (192) | 40.0% (200) | 90.0% | 90.2% | 413.9 |
 
 - **GRPO Round 1 vs `1ep-SFT` (paired exact McNemar):**
   - Strict: `40` vs `21` (`both=164, neither=275`) → **`+3.80 pp`**, `95% CI [+0.76, +6.84]`, **`p = 0.0204`**
   - Normalized: `39` vs `22` (`both=171, neither=268`) → **`+3.40 pp`**, `95% CI [+0.35, +6.45]`, **`p = 0.0396`**
 - **Reasoning vs formatting:** In `GRPO-200`, `451 / 453` (**`99.6%`**) of EOS-stopped responses emitted `\boxed{}` (vs `462 / 465` for `1ep-SFT`); all remaining misses came from hitting the `1024`-token cutoff (`35 → 47`). Accuracy conditioned on `\boxed{}` jumped **`41.7% → 46.6%` (`+4.9 pp`)**.
-- **GRPO Round 2 (`grpo_r2_300`):** Currently running from `checkpoint-200` on `2,000` fresh unseen prompts with `max_completion_length=1024` and `lr=3e-6`.
+- **GRPO Round 2 finding (stopped at `ckpt-150`):** Hung at step `173→174` on a SymPy `simplify()` call (now guarded by a `2s` `SIGALRM` timeout). Evaluating `checkpoint-150` showed `-2.0 pp` norm vs Round 1 (`p = 0.193`, driven by `L2: -10` drift while `L1` hit `83.7%` and `L3` hit `52.4%`) — textbook KL-free (`beta=0.0`) policy drift on a harder prompt mix. **`GRPO-200` remains the best checkpoint (`42.0%`).**
 
 ### `MATH-500` Per-Level Breakdown (Normalized Accuracy)
 
