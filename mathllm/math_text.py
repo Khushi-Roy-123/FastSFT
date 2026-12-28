@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import re
+import signal
+import threading
 import unicodedata
+from contextlib import contextmanager
 from fractions import Fraction
 from pathlib import Path
 
@@ -213,13 +216,33 @@ def _to_sympy(raw: str, extended: bool = False) -> sp.Expr | None:
         return None
 
 
-def _sympy_equal(a: str, b: str, extended: bool) -> bool:
-    ea, eb = _to_sympy(a, extended), _to_sympy(b, extended)
-    if ea is None or eb is None:
-        return False
+@contextmanager
+def _sympy_timeout(seconds: int = 2):
+    """Guard SymPy calls against catastrophic simplify() hangs (main thread, POSIX)."""
+    if seconds <= 0 or not hasattr(signal, "SIGALRM") or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _raise(_signum, _frame):
+        raise TimeoutError("SymPy evaluation timed out")
+
+    prev_handler = signal.signal(signal.SIGALRM, _raise)
+    signal.alarm(seconds)
     try:
-        diff = ea - eb
-        return diff == 0 or (ea.free_symbols == eb.free_symbols and bool(sp.simplify(diff) == 0))
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, prev_handler)
+
+
+def _sympy_equal(a: str, b: str, extended: bool, timeout_sec: int = 2) -> bool:
+    try:
+        with _sympy_timeout(timeout_sec):
+            ea, eb = _to_sympy(a, extended), _to_sympy(b, extended)
+            if ea is None or eb is None:
+                return False
+            diff = ea - eb
+            return diff == 0 or (ea.free_symbols == eb.free_symbols and bool(sp.simplify(diff) == 0))
     except Exception:
         return False
 
