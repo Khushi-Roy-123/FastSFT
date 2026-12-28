@@ -9,6 +9,7 @@ models/
 *.pth
 outputs/runs/**/checkpoints/
 outputs/runs/**/final_adapter/
+outputs/merged/
 
 # Raw & processed datasets (keep small JSON summary reports)
 data/*

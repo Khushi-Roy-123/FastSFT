@@ -1,0 +1,58 @@
+{
+  "label": "inf_grpo200_bf16_math500",
+  "num_examples_total": 500,
+  "num_examples_boxed_eval": 500,
+  "strict_correct": 211,
+  "strict_accuracy_pct": 42.2,
+  "strict_ci95_pct": [
+    37.95,
+    46.57
+  ],
+  "norm_correct": 221,
+  "norm_accuracy_pct": 44.2,
+  "norm_ci95_pct": [
+    39.91,
+    48.58
+  ],
+  "boxed_rate_all_pct": 93.2,
+  "boxed_rate_on_boxed_pct": 93.2,
+  "eos_stop_rate_pct": 93.8,
+  "hit_max_tokens_count": 31,
+  "mean_gen_tokens": 419.9,
+  "median_gen_tokens": 349,
+  "p95_gen_tokens": 1024,
+  "elapsed_sec": 1697.8,
+  "tokens_per_sec": 123.7,
+  "peak_vram_gb": 5.284,
+  "model": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/outputs/merged/grpo200_bf16",
+  "precision": "bf16",
+  "paired_vs_ref": {
+    "ref": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/outputs/benchmarks/ext_grpo200_math500/sft_predictions.jsonl",
+    "correct_strict": {
+      "n": 500,
+      "new_only": 55,
+      "ref_only": 48,
+      "both": 156,
+      "neither": 241,
+      "delta_pp": 1.4,
+      "delta_ci95_pp": [
+        -2.58,
+        5.38
+      ],
+      "mcnemar_p": 0.5546010666648742
+    },
+    "correct_norm": {
+      "n": 500,
+      "new_only": 58,
+      "ref_only": 47,
+      "both": 163,
+      "neither": 232,
+      "delta_pp": 2.2,
+      "delta_ci95_pp": [
+        -1.81,
+        6.21
+      ],
+      "mcnemar_p": 0.3291371261661389
+    }
+  }
+}

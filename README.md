@@ -17,7 +17,9 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
 | Base (`Qwen2.5-1.5B`) | 19.8% (99) | 20.4% (102) | 50.6% | 79.4% | 503.3 |
 | `pilot_8gb_1k_v2` (0.32 ep QLoRA) | 36.8% (184) | 38.4% (192) | 90.4% | 90.8% | 398.4 |
 | `train50k_1ep_r16` (1.0 ep QLoRA) | 37.0% (185) | 38.6% (193) | **92.6%** | **93.0%** | **394.0** |
-| **`grpo_1ep_sft_250` (`checkpoint-200`)** | **40.8% (204)** | **42.0% (210)** | 90.2% | 90.6% | 406.7 |
+| **`grpo_1ep_sft_250` (`checkpoint-200`, `bf16` merged)** | **42.2% (211)** | **44.2% (221)** | **93.2%** | **93.8%** | 419.9 |
+| `grpo_1ep_sft_250` (`checkpoint-200`, `nf4+LoRA`) | 40.8% (204) | 42.0% (210) | 90.2% | 90.6% | 406.7 |
+| `grpo_1ep_sft_250` (`checkpoint-200`, `nf4` merged) | 38.8% (194) | 40.2% (201) | 90.4% | 90.4% | 413.3 |
 | `grpo_r2_300` (`checkpoint-150`, `beta=0.0`) | 38.4% (192) | 40.0% (200) | 90.0% | 90.2% | 413.9 |
 
 - **GRPO Round 1 vs `1ep-SFT` (paired exact McNemar):**
@@ -63,6 +65,38 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
 
 ---
 
+## Inference & Quantization Benchmarks (`GRPO-200` on `RTX 5050 8 GB`)
+
+All timings are CUDA-event synchronized with warmup (`inference/bench_runtime.py`, `128` generated tokens for decode, `prompt=256 / gen=128` for KV-cache ablation).
+
+| Variant | Weights | `bs=1` Decode | `bs=1` TPOT | `bs=48` Throughput | `bs=48` Peak VRAM | KV Speedup | `MATH-500` Norm |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`bf16_merged`** | `3.09 GB` | `44.5 tok/s` | `22.5 ms/tok` | **`1,639.8 tok/s`** | `5.18 GB` | `3.42x` | **`44.2%` (221)** |
+| **`nf4_merged`** | **`1.19 GB`** | **`61.5 tok/s`** | **`16.3 ms/tok`** | `1,404.4 tok/s` | **`3.25 GB`** | **`5.40x`** | `40.2%` (201) |
+| `nf4_lora` (unmerged) | `1.26 GB` | `25.1 tok/s` | `39.8 ms/tok` | `1,043.5 tok/s` | `3.32 GB` | `3.17x` | `42.0%` (210) |
+| `int8_merged` (`LLM.int8`) | `1.81 GB` | `15.9 tok/s` | `63.1 ms/tok` | `792.9 tok/s` | `3.88 GB` | `1.49x` | - |
+
+- **Key systems findings:**
+  - Merging the LoRA adapter gave **`2.45x` faster `bs=1` decode** (`25.1 -> 61.5 tok/s`) and **`1.35x` faster `bs=48` decode** (`1,044 -> 1,404 tok/s`).
+  - **Memory-bound vs compute-bound crossover:** `nf4_merged` beats `bf16` at `bs=1` (`61.5` vs `44.5 tok/s`, `2.6x` smaller weights), while `bf16_merged` wins at `bs=48` (`1,640` vs `1,404 tok/s`) once NF4 dequant overhead dominates.
+  - **Quantization accuracy tax:** `bf16_merged` (`44.2%`) beats `nf4_merged` (`40.2%`) by **`+4.0 pp`** (`95% CI [+0.06, +7.94]`, `p = 0.059`, `61` vs `41`) and cuts `1024`-token cutoffs from `48 -> 31`.
+  - `LLM.int8` (`MatMul8bitLt`) is `2.8x` slower than `bf16` at `bs=1` due to dynamic fp16/int8 outlier splitting.
+
+### Visual Benchmarks
+
+![MATH-500 Overall](outputs/charts/01_math500_overall.png)
+![MATH-500 Levels](outputs/charts/02_math500_levels.png)
+![GSM8K test](outputs/charts/03_gsm8k_test.png)
+![SFT eval_loss](outputs/charts/04_sft_eval_loss.png)
+![val_2000 Per-Source](outputs/charts/05_val2000_sources.png)
+![8 GB VRAM and Speed](outputs/charts/06_vram_and_speed.png)
+![Prefill TTFT](outputs/charts/08_inference_prefill_ttft.png)
+![Decode Throughput](outputs/charts/09_inference_decode_throughput.png)
+![KV-Cache Ablation](outputs/charts/10_inference_kv_cache.png)
+![Precision Pareto](outputs/charts/11_inference_pareto.png)
+
+---
+
 ## Project Layout
 
 ```text
@@ -79,6 +113,11 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
 │   ├── dedup.py                           # Math-safe dedup, ranking, and conflict quarantine
 │   ├── sft_utils.py                       # Config, safetensors/model validation, collator, manifests
 │   └── eval_core.py                       # Shared eval loop, summary JSON, markdown comparison builder
+├── inference/
+│   ├── merge_adapter.py                   # Merge GRPO-200 LoRA into verified bf16 safetensors
+│   ├── bench_runtime.py                   # CUDA-event prefill, decode, and KV-cache profiler
+│   ├── eval_merged.py                     # Accuracy retention eval (bf16 / int8 / nf4) on MATH-500
+│   └── make_inference_charts.py           # Generate PNG charts 08 to 11
 ├── rl/
 │   ├── prepare_data.py                    # Unseen boxed non-MCQ RL prompt builder (--exclude-rl, --quotas)
 │   ├── rewards.py                         # Verifiable correctness & \boxed{} format rewards
