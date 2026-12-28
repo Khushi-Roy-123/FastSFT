@@ -66,6 +66,12 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
 │   ├── grpo_8gb.yaml                      # GRPO Round 1 config (from 1ep SFT)
 │   ├── grpo_r2_8gb.yaml                   # GRPO Round 2 config (from ckpt-200, max_comp=1024)
 │   └── dora_8gb.yaml                      # Apples-to-apples DoRA / QDoRA ablation config
+├── mathllm/
+│   ├── math_text.py                       # Normalization, \boxed{} extraction, strict & normalized SymPy grader
+│   ├── stats.py                           # Wilson CI, exact McNemar, paired diff CI
+│   ├── dedup.py                           # Math-safe dedup, ranking, and conflict quarantine
+│   ├── sft_utils.py                       # Config, safetensors/model validation, collator, manifests
+│   └── eval_core.py                       # Shared eval loop, summary JSON, markdown comparison builder
 ├── rl/
 │   ├── prepare_data.py                    # Unseen boxed non-MCQ RL prompt builder (--exclude-rl, --quotas)
 │   ├── rewards.py                         # Verifiable correctness & \boxed{} format rewards
