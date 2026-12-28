@@ -132,18 +132,18 @@ def chart_math500_levels(m_1k, m_1e, m_r1) -> None:
     _save(fig, "02_math500_levels.png")
 
 
-def chart_gsm8k(g_1k, g_r1) -> None:
-    labels = ["Base", "QLoRA 1k", "GRPO R1-200"]
+def chart_gsm8k(g_1k, g_r1, g_bf16) -> None:
+    labels = ["Base", "QLoRA 1k", "GRPO R1-200\n(nf4+LoRA)", "GRPO R1-200\n(bf16 merged)"]
     series = [
-        ("Strict %", BLUE, [g_1k["base"]["strict_accuracy_pct"], g_1k["sft"]["strict_accuracy_pct"], g_r1["strict_accuracy_pct"]]),
-        ("Normalized %", GREEN, [g_1k["base"]["norm_accuracy_pct"], g_1k["sft"]["norm_accuracy_pct"], g_r1["norm_accuracy_pct"]]),
-        ("boxed %", AMBER, [g_1k["base"]["boxed_rate_all_pct"], g_1k["sft"]["boxed_rate_all_pct"], g_r1["boxed_rate_all_pct"]]),
-        ("EOS %", PURPLE, [g_1k["base"]["eos_stop_rate_pct"], g_1k["sft"]["eos_stop_rate_pct"], g_r1["eos_stop_rate_pct"]]),
+        ("Strict %", BLUE, [g_1k["base"]["strict_accuracy_pct"], g_1k["sft"]["strict_accuracy_pct"], g_r1["strict_accuracy_pct"], g_bf16["strict_accuracy_pct"]]),
+        ("Normalized %", GREEN, [g_1k["base"]["norm_accuracy_pct"], g_1k["sft"]["norm_accuracy_pct"], g_r1["norm_accuracy_pct"], g_bf16["norm_accuracy_pct"]]),
+        ("boxed %", AMBER, [g_1k["base"]["boxed_rate_all_pct"], g_1k["sft"]["boxed_rate_all_pct"], g_r1["boxed_rate_all_pct"], g_bf16["boxed_rate_all_pct"]]),
+        ("EOS %", PURPLE, [g_1k["base"]["eos_stop_rate_pct"], g_1k["sft"]["eos_stop_rate_pct"], g_r1["eos_stop_rate_pct"], g_bf16["eos_stop_rate_pct"]]),
     ]
     x, w = np.arange(len(labels)), 0.19
-    fig, ax = plt.subplots(figsize=(8.8, 5.0))
+    fig, ax = plt.subplots(figsize=(9.8, 5.1))
     for i, (name, col, vals) in enumerate(series):
-        _bar_labels(ax, ax.bar(x + (i - 1.5) * w, vals, w, label=name, color=col), fontsize=8.2)
+        _bar_labels(ax, ax.bar(x + (i - 1.5) * w, vals, w, label=name, color=col), fontsize=7.8)
     ax.set_xticks(x, labels)
     ax.set_ylim(0, 112)
     ax.set_ylabel("Percentage (%)")
@@ -151,7 +151,7 @@ def chart_gsm8k(g_1k, g_r1) -> None:
     ax.grid(axis="y")
     ax.set_axisbelow(True)
     ax.legend(ncol=4, loc="upper left", frameon=True)
-    fig.text(0.5, 0.01, "GRPO R1-200 reaches 66.3% norm (3.04x Base), beats 1k SFT by +2.3 pp strict (p=0.035), and lifts boxed rate to 98.3%.", ha="center", fontsize=8.5, color=MUTED)
+    fig.text(0.5, 0.01, "bf16 merged hits 49.1% strict / 65.1% norm (statistical tie vs nf4+LoRA, p=0.37 norm / 0.95 strict). Both reach ~98% boxed and >99.3% EOS.", ha="center", fontsize=8.3, color=MUTED)
     _save(fig, "03_gsm8k_test.png")
 
 
@@ -262,6 +262,7 @@ def main() -> None:
     chart_gsm8k(
         _load_json("outputs/benchmarks/ext_pilot1k_gsm8k/summary.json"),
         _load_json("outputs/benchmarks/ext_grpo200_gsm8k/summary.json"),
+        _load_json("outputs/benchmarks/inf_grpo200_bf16_gsm8k/summary.json"),
     )
     chart_eval_loss(
         _load_json("outputs/runs/pilot_8gb_1k_v2/eval_summary.json"),

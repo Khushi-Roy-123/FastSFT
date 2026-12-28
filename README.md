@@ -44,13 +44,15 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
 |---|---|---:|---:|---:|---:|---:|
 | `GSM8K test` | Base (`Qwen2.5-1.5B`) | 1,319 | 21.8% (288) | 21.8% (288) | 36.2% | 92.7% |
 | `GSM8K test` | `pilot_8gb_1k_v2` (0.32 ep QLoRA) | 1,319 | 46.6% (615) | 66.0% (871) | 96.6% | **99.4%** |
-| **`GSM8K test`** | **`GRPO-200` (`grpo_1ep_sft_250`)** | **1,319** | **48.9% (645)** | **66.3% (875)** | **98.3%** | 99.3% |
+| **`GSM8K test`** | **`GRPO-200` (`nf4+LoRA`)** | **1,319** | 48.9% (645) | **66.3% (875)** | **98.3%** | 99.3% |
+| **`GSM8K test`** | **`GRPO-200` (`bf16` merged)** | **1,319** | **49.1% (647)** | 65.1% (859) | 98.1% | **99.4%** |
 | `val.jsonl` (in-dist) | `pilot_8gb_1k_v2` (vs Base `14.6% / 17.3%`) | 1,913 | 27.6% (528) | 32.3% (618) | 86.9% | 89.4% |
 | `test.jsonl` (official) | `pilot_8gb_1k_v2` (vs Base `8.1%`) | 99 | 30.3% (30) | - | 90.9% | 90.9% |
 
 - **`GRPO-200` vs `pilot_8gb_1k_v2` on `GSM8K test` (paired exact McNemar):**
-  - Strict: `110` vs `80` (`both=535, neither=594`) → **`+2.27 pp`**, `95% CI [+0.23, +4.32]`, **`p = 0.0351`**
-  - Normalized: `111` vs `107` (`both=764, neither=337`) → `+0.30 pp`, `95% CI [-1.89, +2.50]`, `p = 0.839`
+  - Strict (`nf4+LoRA`): `110` vs `80` (`both=535, neither=594`) → **`+2.27 pp`**, `95% CI [+0.23, +4.32]`, **`p = 0.0351`**
+  - Normalized (`nf4+LoRA`): `111` vs `107` (`both=764, neither=337`) → `+0.30 pp`, `95% CI [-1.89, +2.50]`, `p = 0.839`
+  - `bf16` merged vs `nf4+LoRA`: Strict `+0.15 pp` (`p = 0.950`), Norm `-1.21 pp` (`p = 0.372`, statistical tie)
 
 ### 8 GB VRAM Smoke Tests (2-Step Hardware Benchmarks)
 
