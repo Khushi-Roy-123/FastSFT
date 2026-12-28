@@ -5,10 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mathllm import PROJECT_DIR
 from mathllm.eval_core import evaluate_model, load_eval_rows, make_out_dir, write_jsonl

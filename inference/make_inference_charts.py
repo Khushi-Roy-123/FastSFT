@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate individual PNG charts for inference runtime and precision retention benchmarks."""
+"""Generate simple, paper-style PNG charts for inference runtime and precision benchmarks."""
 
 from __future__ import annotations
 
@@ -14,12 +14,18 @@ import numpy as np
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 OUT_DIR = PROJECT_DIR / "outputs" / "charts"
 
-BG, PANEL, GRID, FG, MUTED = "#0f1117", "#161b22", "#2d333b", "#e6edf3", "#8b949e"
+DARK, MUTED, GRID = "#222222", "#555555", "#e0e0e0"
 COLORS = {
-    "bf16_merged": "#3b82f6",
-    "nf4_merged": "#10b981",
-    "nf4_lora": "#f59e0b",
-    "int8_merged": "#ef4444",
+    "bf16_merged": "#3b6ea5",
+    "nf4_merged": "#4e8c6f",
+    "nf4_lora": "#c9853b",
+    "int8_merged": "#b85450",
+}
+MARKERS = {
+    "bf16_merged": "o",
+    "nf4_merged": "s",
+    "nf4_lora": "^",
+    "int8_merged": "D",
 }
 LABELS = {
     "bf16_merged": "bf16 merged",
@@ -31,62 +37,76 @@ LABELS = {
 
 def _setup() -> None:
     plt.rcParams.update({
-        "figure.facecolor": BG, "axes.facecolor": PANEL, "axes.edgecolor": GRID,
-        "axes.labelcolor": FG, "text.color": FG, "xtick.color": FG, "ytick.color": MUTED,
-        "grid.color": GRID, "grid.linestyle": "--", "grid.alpha": 0.65,
-        "legend.facecolor": PANEL, "legend.edgecolor": GRID,
-        "font.size": 10, "axes.titlesize": 13, "axes.titleweight": "bold",
+        "figure.facecolor": "white",
+        "axes.facecolor": "white",
+        "axes.edgecolor": "#bbbbbb",
+        "axes.linewidth": 0.8,
+        "axes.spines.top": False,
+        "axes.spines.right": False,
+        "axes.labelcolor": DARK,
+        "text.color": DARK,
+        "xtick.color": DARK,
+        "ytick.color": MUTED,
+        "xtick.major.size": 3,
+        "ytick.major.size": 3,
+        "grid.color": GRID,
+        "grid.linestyle": "-",
+        "grid.linewidth": 0.7,
+        "font.size": 10,
+        "axes.titlesize": 12,
+        "axes.titleweight": "normal",
+        "legend.frameon": False,
+        "legend.fontsize": 8.5,
     })
 
 
-def _save(fig, name: str, rect=(0, 0.03, 1, 0.96)) -> None:
+def _save(fig, name: str, rect=(0, 0, 1, 0.93)) -> None:
     path = OUT_DIR / name
     fig.tight_layout(pad=1.2, rect=rect)
-    fig.savefig(path, dpi=180, facecolor=BG)
+    fig.savefig(path, dpi=160, facecolor="white")
     plt.close(fig)
     print(f"Saved {path}")
 
 
 def chart_prefill(data: dict) -> None:
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.4, 4.7))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.6, 4.2))
     for r in data["results"]:
         v = r["variant"]
         xs = [p["prompt_len"] for p in r["prefill"]]
-        ax1.plot(xs, [p["ttft_ms"] for p in r["prefill"]], marker="o", lw=2.2, color=COLORS[v], label=LABELS[v])
-        ax2.plot(xs, [p["prefill_tok_per_sec"] for p in r["prefill"]], marker="o", lw=2.2, color=COLORS[v], label=LABELS[v])
-    ax1.set_title("TTFT (Prefill Latency)")
+        ax1.plot(xs, [p["ttft_ms"] for p in r["prefill"]], marker=MARKERS[v], markersize=5, lw=1.8, color=COLORS[v], label=LABELS[v])
+        ax2.plot(xs, [p["prefill_tok_per_sec"] for p in r["prefill"]], marker=MARKERS[v], markersize=5, lw=1.8, color=COLORS[v], label=LABELS[v])
+    ax1.set_title("TTFT (Prefill Latency)", loc="left")
     ax1.set_xlabel("Prompt Length (tokens)")
-    ax1.set_ylabel("TTFT (ms, lower is faster)")
+    ax1.set_ylabel("TTFT (ms, lower is better)")
     ax1.grid(True)
-    ax2.set_title("Prefill Throughput")
+    ax2.set_title("Prefill Throughput", loc="left")
     ax2.set_xlabel("Prompt Length (tokens)")
-    ax2.set_ylabel("Tokens / sec (higher is faster)")
+    ax2.set_ylabel("Tokens / sec (higher is better)")
     ax2.grid(True)
-    ax1.legend(loc="upper left", fontsize=8, frameon=True)
-    fig.suptitle("Prefill Scaling (batch=1, GRPO-200 on RTX 5050 8 GB)", fontsize=13, fontweight="bold", y=0.98)
-    _save(fig, "08_inference_prefill_ttft.png", rect=(0, 0.02, 1, 0.94))
+    ax1.legend(loc="upper left")
+    fig.suptitle("Prefill Scaling (batch=1, GRPO-200 on RTX 5050 8 GB)", fontsize=12, fontweight="normal", y=0.98)
+    _save(fig, "08_inference_prefill_ttft.png")
 
 
 def chart_decode(data: dict) -> None:
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.4, 4.8))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.6, 4.3))
     for r in data["results"]:
         v = r["variant"]
         dec = [d for d in r["decode"] if not d.get("oom")]
         bs = [d["batch_size"] for d in dec]
-        ax1.plot(bs, [d["total_tok_per_sec"] for d in dec], marker="o", lw=2.2, color=COLORS[v], label=LABELS[v])
-        ax2.plot(bs, [d["tpot_ms"] for d in dec], marker="o", lw=2.2, color=COLORS[v], label=LABELS[v])
-    ax1.set_title("Total Decode Throughput")
+        ax1.plot(bs, [d["total_tok_per_sec"] for d in dec], marker=MARKERS[v], markersize=5, lw=1.8, color=COLORS[v], label=LABELS[v])
+        ax2.plot(bs, [d["tpot_ms"] for d in dec], marker=MARKERS[v], markersize=5, lw=1.8, color=COLORS[v], label=LABELS[v])
+    ax1.set_title("Decode Throughput", loc="left")
     ax1.set_xlabel("Batch Size")
-    ax1.set_ylabel("Tokens / sec (higher is faster)")
+    ax1.set_ylabel("Tokens / sec (higher is better)")
     ax1.grid(True)
-    ax2.set_title("Time Per Output Token (TPOT)")
+    ax2.set_title("Time Per Output Token (TPOT)", loc="left")
     ax2.set_xlabel("Batch Size")
-    ax2.set_ylabel("ms / token (lower is faster)")
+    ax2.set_ylabel("ms / token (lower is better)")
     ax2.grid(True)
-    ax1.legend(loc="upper left", fontsize=8, frameon=True)
-    fig.suptitle("Decode Scaling: bf16 vs NF4 vs INT8 vs Unmerged LoRA (128 gen tokens)", fontsize=13, fontweight="bold", y=0.98)
-    fig.text(0.5, 0.01, "NF4 merged wins at bs=1 (61.5 vs 44.5 tok/s, memory-bound). bf16 merged overtakes at bs=48 (1,640 vs 1,404 tok/s, compute-bound). Merging LoRA gives 2.45x speedup at bs=1.", ha="center", fontsize=8, color=MUTED)
-    _save(fig, "09_inference_decode_throughput.png", rect=(0, 0.05, 1, 0.93))
+    ax1.legend(loc="upper left")
+    fig.suptitle("Decode Scaling (128 generated tokens, GRPO-200)", fontsize=12, fontweight="normal", y=0.98)
+    _save(fig, "09_inference_decode_throughput.png")
 
 
 def chart_kv(data: dict) -> None:
@@ -96,22 +116,22 @@ def chart_kv(data: dict) -> None:
     kv_off = [r["kv_cache_ablation"]["kv_off"]["total_ms"] / 1000.0 for r in res]
     sp = [r["kv_cache_ablation"]["speedup_x"] for r in res]
     x, w = np.arange(len(names)), 0.34
-    fig, ax = plt.subplots(figsize=(9.2, 5.0))
-    b_on = ax.bar(x - w / 2, kv_on, w, label="KV-cache ON", color="#10b981")
-    b_off = ax.bar(x + w / 2, kv_off, w, label="KV-cache OFF", color="#ef4444")
+    fig, ax = plt.subplots(figsize=(8.4, 4.5))
+    b_on = ax.bar(x - w / 2, kv_on, w, label="KV-cache ON", color="#4e8c6f")
+    b_off = ax.bar(x + w / 2, kv_off, w, label="KV-cache OFF", color="#b85450")
     for b in list(b_on) + list(b_off):
         h = b.get_height()
-        ax.text(b.get_x() + b.get_width() / 2, h + 0.25, f"{h:.1f}s", ha="center", fontsize=8.2, fontweight="bold")
+        ax.text(b.get_x() + b.get_width() / 2, h + 0.25, f"{h:.1f}s", ha="center", fontsize=8, color=MUTED)
     for i, s in enumerate(sp):
-        ax.text(x[i], max(kv_on[i], kv_off[i]) + 1.15, f"{s:.2f}x faster", ha="center", fontsize=9, fontweight="bold", color="#f59e0b")
+        ax.text(x[i], max(kv_on[i], kv_off[i]) + 1.1, f"{s:.2f}x", ha="center", fontsize=8.5, color=DARK)
     ax.set_xticks(x, names)
-    ax.set_ylim(0, max(kv_off) + 2.8)
-    ax.set_ylabel("Generation Time (sec, lower is faster)")
-    ax.set_title("KV-Cache ON vs OFF Ablation (prompt=256, gen=128, batch=1)", pad=12)
+    ax.set_ylim(0, max(kv_off) + 2.6)
+    ax.set_ylabel("Generation Time (sec, lower is better)")
+    ax.set_title("KV-Cache ON vs OFF (prompt=256, gen=128, batch=1)", pad=10, loc="left")
     ax.grid(axis="y")
     ax.set_axisbelow(True)
-    ax.legend(loc="upper left", frameon=True)
-    _save(fig, "10_inference_kv_cache.png")
+    ax.legend(loc="upper left")
+    _save(fig, "10_inference_kv_cache.png", rect=(0, 0, 1, 1))
 
 
 def chart_pareto(data: dict) -> None:
@@ -134,29 +154,29 @@ def chart_pareto(data: dict) -> None:
         print("Skipping 11_inference_pareto.png (no accuracy retention summaries yet).")
         return
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10.2, 4.7))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9.4, 4.2))
     for v, vram, tps1, acc, tps48 in pts:
-        ax1.scatter(tps1, acc, s=vram * 120, color=COLORS[v], alpha=0.9, edgecolor=FG, linewidth=1.2)
-        ax1.annotate(f"{LABELS[v]}\n({vram:.2f} GB, {acc:.1f}%)", xy=(tps1, acc), xytext=(8, 4), textcoords="offset points", fontsize=8.2, fontweight="bold")
-        ax2.scatter(vram, acc, s=max(80, tps48 * 0.22), color=COLORS[v], alpha=0.9, edgecolor=FG, linewidth=1.2)
-        ax2.annotate(f"{LABELS[v]}\n({tps48:.0f} tok/s @ bs48)", xy=(vram, acc), xytext=(8, -6), textcoords="offset points", fontsize=8.2, fontweight="bold")
+        ax1.scatter(tps1, acc, s=65, marker=MARKERS[v], color=COLORS[v])
+        ax1.annotate(f"{LABELS[v]}\n{acc:.1f}%, {vram:.2f} GB", xy=(tps1, acc), xytext=(7, 4), textcoords="offset points", fontsize=8, color=DARK)
+        ax2.scatter(vram, acc, s=65, marker=MARKERS[v], color=COLORS[v])
+        ax2.annotate(f"{LABELS[v]}\n{tps48:.0f} tok/s @ bs48", xy=(vram, acc), xytext=(7, -6), textcoords="offset points", fontsize=8, color=DARK)
     accs = [p[3] for p in pts]
-    ylo, yhi = min(accs) - 2.5, max(accs) + 2.5
+    ylo, yhi = min(accs) - 2.2, max(accs) + 2.2
     ax1.set_ylim(ylo, yhi)
-    ax1.set_xlim(15, 84)
-    ax1.set_xlabel("bs=1 Decode Speed (tok/s, higher is better)")
+    ax1.set_xlim(18, 86)
+    ax1.set_xlabel("bs=1 Decode Speed (tok/s)")
     ax1.set_ylabel("MATH-500 Normalized Acc (%)")
-    ax1.set_title("Speed vs Accuracy (bubble = VRAM)")
+    ax1.set_title("Speed vs Accuracy", loc="left")
     ax1.grid(True)
 
     ax2.set_ylim(ylo, yhi)
-    ax2.set_xlim(0.8, 4.35)
-    ax2.set_xlabel("Weight VRAM (GB, lower is better)")
+    ax2.set_xlim(0.9, 4.4)
+    ax2.set_xlabel("Weight VRAM (GB)")
     ax2.set_ylabel("MATH-500 Normalized Acc (%)")
-    ax2.set_title("VRAM vs Accuracy (bubble = bs=48 tok/s)")
+    ax2.set_title("VRAM vs Accuracy", loc="left")
     ax2.grid(True)
-    fig.suptitle("GRPO-200 Precision Tradeoff: Accuracy Retention vs Memory & Speed", fontsize=13, fontweight="bold", y=0.98)
-    _save(fig, "11_inference_pareto.png", rect=(0, 0.02, 1, 0.94))
+    fig.suptitle("GRPO-200 Precision Tradeoffs (MATH-500)", fontsize=12, fontweight="normal", y=0.98)
+    _save(fig, "11_inference_pareto.png")
 
 
 def main() -> None:

@@ -6,14 +6,11 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import sys
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mathllm import PROJECT_DIR
 from mathllm.dedup import SOURCE_PRIORITY, compute_ranking_columns, deduplicate_and_quarantine, sort_ranked

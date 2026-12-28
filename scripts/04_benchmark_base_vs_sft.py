@@ -5,15 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 from mathllm import PROJECT_DIR
-from mathllm.eval_core import build_comparison, evaluate_model, load_eval_rows, make_out_dir, summarize_predictions, write_jsonl
-from mathllm.math_text import answers_equivalent_normalized, normalize_answer_for_eval
-from mathllm.stats import mcnemar_exact_p, paired_diff_ci, wilson_ci
+from mathllm.eval_core import build_comparison, evaluate_model, load_eval_rows, make_out_dir, write_jsonl
 
 
 def main() -> None:

@@ -4,7 +4,6 @@ import unsloth  # must be imported before trl/transformers/peft
 
 import argparse
 import json
-import sys
 from pathlib import Path
 
 import pandas as pd
@@ -15,10 +14,8 @@ from peft import PeftModel
 from trl import GRPOConfig, GRPOTrainer
 from unsloth import FastLanguageModel
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(PROJECT_DIR))
-
-from rl.rewards import correctness_reward, format_reward  # noqa: E402
+from mathllm import PROJECT_DIR
+from rl.rewards import correctness_reward, format_reward
 
 
 def main() -> None:

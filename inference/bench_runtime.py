@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import gc
 import json
-import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,8 +14,6 @@ from typing import Any
 import torch
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mathllm import PROJECT_DIR
 

@@ -1,45 +1,51 @@
 #!/usr/bin/env python3
 """Unit tests covering remediated dataset pipeline and Unsloth QLoRA training setup."""
 
-import importlib.util
 import json
 import struct
-import sys
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-PROJECT_DIR = Path(__file__).resolve().parent.parent
+from mathllm import PROJECT_DIR
+from mathllm.dedup import compute_ranking_columns, deduplicate_and_quarantine, sort_ranked
+from mathllm.math_text import (
+    answers_equivalent,
+    classify_and_extract,
+    extract_last_valid_boxed,
+    norm_math_safe,
+    strip_trailing_empty_boxed,
+)
+from mathllm.sft_utils import (
+    REQUIRED_MODEL_FILES,
+    CompletionOnlyDataCollator,
+    compute_warmup_steps,
+    make_run_dir,
+    persist_run_artifacts,
+    probe_cuda_environment,
+    select_precision,
+    tokenize_and_filter_completion_only,
+    validate_local_model_dir,
+)
+
 SCRIPTS_DIR = PROJECT_DIR / "scripts"
-
-
-def _load_module(name: str, filename: str):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS_DIR / filename)
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
-pipe = _load_module("pipe_mod", "02_clean_dedup_format_split.py")
-train = _load_module("train_mod", "03_train_qlora_unsloth.py")
 
 
 # ---------------------------------------------------------------------------
 # 1. Math-preserving normalization
 # ---------------------------------------------------------------------------
 def test_norm_math_safe_merges_pure_formatting():
-    assert pipe.norm_math_safe(r"Compute $\dfrac{1}{2} + x^2$.") == pipe.norm_math_safe(
+    assert norm_math_safe(r"Compute $\dfrac{1}{2} + x^2$.") == norm_math_safe(
         r"Compute \(\frac{1}{2} + x^2\)"
     )
-    assert pipe.norm_math_safe(r"Set $\{1,\ 2,\ 3,\ldots,\ 100\}$") == pipe.norm_math_safe(
+    assert norm_math_safe(r"Set $\{1,\ 2,\ 3,\ldots,\ 100\}$") == norm_math_safe(
         r"Set \(\{1, 2, 3, \ldots, 100\}\)"
     )
-    assert pipe.norm_math_safe(r"Solve $f(x) \geqslant 1$.") == pipe.norm_math_safe(
+    assert norm_math_safe(r"Solve $f(x) \geqslant 1$.") == norm_math_safe(
         r"Solve $f(x) \ge 1$"
     )
-    assert pipe.norm_math_safe(r"Find $p \cdot q = 9!$") == pipe.norm_math_safe(
+    assert norm_math_safe(r"Find $p \cdot q = 9!$") == norm_math_safe(
         r"Find $p \times q = 9!$"
     )
 
@@ -58,7 +64,7 @@ def test_norm_math_safe_merges_pure_formatting():
     ],
 )
 def test_norm_math_safe_preserves_distinct_math(a, b):
-    assert pipe.norm_math_safe(a) != pipe.norm_math_safe(b)
+    assert norm_math_safe(a) != norm_math_safe(b)
 
 
 # ---------------------------------------------------------------------------
@@ -66,39 +72,39 @@ def test_norm_math_safe_preserves_distinct_math(a, b):
 # ---------------------------------------------------------------------------
 def test_earlier_empty_or_unbalanced_boxed_does_not_invalidate_later_answer():
     sol = r"Draft step \boxed{} and more work \boxed{42}."
-    ans, pos = pipe.extract_last_valid_boxed(sol)
+    ans, pos = extract_last_valid_boxed(sol)
     assert ans == "42"
     assert sol[pos:].startswith(r"\boxed{42}")
 
     sol_unbal = r"Broken \boxed{123 then correct final \boxed{7}."
-    ans2, _ = pipe.extract_last_valid_boxed(sol_unbal)
+    ans2, _ = extract_last_valid_boxed(sol_unbal)
     assert ans2 == "7"
 
     sol_placeholder = r"First try \boxed{?}, corrected answer is \boxed{\frac{3}{4}}."
-    ans3, _ = pipe.extract_last_valid_boxed(sol_placeholder)
+    ans3, _ = extract_last_valid_boxed(sol_placeholder)
     assert ans3 == r"\frac{3}{4}"
 
 
 def test_classify_boxed_proof_and_unboxed_other():
     # Boxed with earlier empty boxed
-    at, fa, pos, csol = pipe.classify_and_extract("Find x.", r"Check \boxed{} therefore \boxed{5}.")
+    at, fa, pos, csol = classify_and_extract("Find x.", r"Check \boxed{} therefore \boxed{5}.")
     assert at == "boxed" and fa == "5" and pos > 0
 
     # Olympiad proof with trailing spurious empty \boxed{}
     proof_sol = ("Suppose for contradiction that n is composite. " * 6) + "Hence proved.\n\n\\[\n\\boxed{}\n\\]"
-    at, fa, pos, csol = pipe.classify_and_extract("Prove that there are infinitely many primes.", proof_sol)
+    at, fa, pos, csol = classify_and_extract("Prove that there are infinitely many primes.", proof_sol)
     assert at == "proof" and fa is None and pos == -1
     assert r"\boxed{}" not in csol
     assert "Hence proved." in csol
 
     # Proof detected from \blacksquare without keyword in problem
     proof_sol2 = ("By induction on k, the claim holds for all positive integers. " * 5) + r" $\blacksquare$"
-    at, fa, _pos, csol = pipe.classify_and_extract("For all integers k >= 1, establish the bound.", proof_sol2)
+    at, fa, _pos, csol = classify_and_extract("For all integers k >= 1, establish the bound.", proof_sol2)
     assert at == "proof" and fa is None
 
     # Valid non-proof unboxed solution is preserved as unboxed_other
     other_sol = ("We compute the sum step by step and evaluate every term carefully. " * 4) + "Thus the value is 19."
-    at, fa, _pos, csol = pipe.classify_and_extract("Find the value of the series.", other_sol)
+    at, fa, _pos, csol = classify_and_extract("Find the value of the series.", other_sol)
     assert at == "unboxed_other" and fa is None and "19" in csol
 
 
@@ -106,13 +112,13 @@ def test_classify_boxed_proof_and_unboxed_other():
 # 3. Answer equivalence & quarantine (NO majority voting)
 # ---------------------------------------------------------------------------
 def test_answers_equivalent():
-    assert pipe.answers_equivalent("0.5", r"\frac{1}{2}")
-    assert pipe.answers_equivalent(r"\dfrac{2}{4}", "1/2")
-    assert pipe.answers_equivalent(r"2\sqrt{2}", r"\sqrt{8}")
-    assert pipe.answers_equivalent(r"\frac{\pi}{2}", r"pi/2")
-    assert not pipe.answers_equivalent("14", "-10")
-    assert not pipe.answers_equivalent(r"\frac{1}{2}", r"\frac{1}{3}")
-    assert not pipe.answers_equivalent("(7, 2)", "(7, 4)")
+    assert answers_equivalent("0.5", r"\frac{1}{2}")
+    assert answers_equivalent(r"\dfrac{2}{4}", "1/2")
+    assert answers_equivalent(r"2\sqrt{2}", r"\sqrt{8}")
+    assert answers_equivalent(r"\frac{\pi}{2}", r"pi/2")
+    assert not answers_equivalent("14", "-10")
+    assert not answers_equivalent(r"\frac{1}{2}", r"\frac{1}{3}")
+    assert not answers_equivalent("(7, 2)", "(7, 4)")
 
 
 def test_dedup_resolves_equivalent_and_quarantines_conflicts_without_majority_vote():
@@ -173,7 +179,7 @@ def test_dedup_resolves_equivalent_and_quarantines_conflicts_without_majority_vo
         },
     ]
     df = pd.DataFrame(rows)
-    df_dedup, df_quarantine, stats = pipe.deduplicate_and_quarantine(df, set(), set())
+    df_dedup, df_quarantine, stats = deduplicate_and_quarantine(df, set(), set())
 
     # Group A merged to 1, Group B quarantined (all 4), Group C kept as 2 distinct rows
     assert len(df_dedup) == 3
@@ -201,7 +207,7 @@ def test_ranking_prefers_validity_cleanliness_moderate_length_before_source():
             {"source": "math", "answer_type": "boxed", "solution": long_s + r" \boxed{1}", "_boxed_pos": len(long_s) + 1},
         ]
     )
-    ranked = pipe.sort_ranked(pipe.compute_ranking_columns(df))
+    ranked = sort_ranked(compute_ranking_columns(df))
     assert ranked.iloc[0]["source"] == "aops_forum"
 
     # When validity, cleanliness, and exact length tie, source_priority decides
@@ -211,7 +217,7 @@ def test_ranking_prefers_validity_cleanliness_moderate_length_before_source():
             {"source": "math", "answer_type": "boxed", "solution": base_mid + r" \boxed{2}", "_boxed_pos": len(base_mid) + 1},
         ]
     )
-    ranked_tie = pipe.sort_ranked(pipe.compute_ranking_columns(df_tie))
+    ranked_tie = sort_ranked(compute_ranking_columns(df_tie))
     assert ranked_tie.iloc[0]["source"] == "math"
 
 
@@ -239,7 +245,7 @@ def test_tokenize_drops_overlength_and_preserves_eos_when_pad_eq_eos():
         "prompt": ["p1 p2 p3", "p1 p2 p3 p4 p5 p6"],
         "response": ["r1 r2 <|endoftext|>", "r1 r2 r3 r4 r5 r6 <|endoftext|>"],
     }
-    out = train.tokenize_and_filter_completion_only(
+    out = tokenize_and_filter_completion_only(
         examples, tok, "prompt", "response", max_seq_length=8, completion_only_loss=True, drop_overlength=True
     )
     # Only the first example fits (3 + 3 = 6 <= 8); second (6 + 7 = 13 > 8) is DROPPED, not truncated
@@ -249,7 +255,7 @@ def test_tokenize_drops_overlength_and_preserves_eos_when_pad_eq_eos():
     assert out["labels"][0][-1] == tok.eos_token_id
 
     # Collator pads with pad_token_id == eos_token_id while keeping real trailing EOS unmasked
-    collator = train.CompletionOnlyDataCollator(pad_token_id=tok.pad_token_id, pad_to_multiple_of=8)
+    collator = CompletionOnlyDataCollator(pad_token_id=tok.pad_token_id, pad_to_multiple_of=8)
     batch = collator([{"input_ids": out["input_ids"][0], "labels": out["labels"][0]}])
     assert batch["input_ids"].shape == (1, 8)
     assert batch["attention_mask"][0].tolist() == [1, 1, 1, 1, 1, 1, 0, 0]
@@ -259,7 +265,7 @@ def test_tokenize_drops_overlength_and_preserves_eos_when_pad_eq_eos():
 
     # Missing EOS must raise ValueError
     with pytest.raises(ValueError):
-        train.tokenize_and_filter_completion_only(
+        tokenize_and_filter_completion_only(
             {"prompt": ["p1"], "response": ["r1 r2"]},
             tok,
             "prompt",
@@ -280,40 +286,40 @@ def _write_dummy_safetensors(path: Path, payload_bytes: int = 16, truncate_by: i
 def test_validate_local_model_dir(tmp_path: Path):
     model_dir = tmp_path / "m"
     model_dir.mkdir()
-    for fn in train.REQUIRED_MODEL_FILES:
+    for fn in REQUIRED_MODEL_FILES:
         (model_dir / fn).write_text("{}")
 
     # Missing weights
-    ok, issues = train.validate_local_model_dir(model_dir, min_total_bytes=0)
+    ok, issues = validate_local_model_dir(model_dir, min_total_bytes=0)
     assert not ok and any("missing model weights" in i for i in issues)
 
     # Truncated safetensors detected
     _write_dummy_safetensors(model_dir / "model.safetensors", payload_bytes=32, truncate_by=8)
-    ok, issues = train.validate_local_model_dir(model_dir, min_total_bytes=0)
+    ok, issues = validate_local_model_dir(model_dir, min_total_bytes=0)
     assert not ok and any("size mismatch" in i for i in issues)
 
     # Valid safetensors passes
     _write_dummy_safetensors(model_dir / "model.safetensors", payload_bytes=32, truncate_by=0)
-    ok, issues = train.validate_local_model_dir(model_dir, min_total_bytes=0)
+    ok, issues = validate_local_model_dir(model_dir, min_total_bytes=0)
     assert ok and not issues
 
     # .incomplete download file fails validation even if weights exist
     dl = model_dir / ".cache" / "huggingface" / "download"
     dl.mkdir(parents=True)
     (dl / "abc.incomplete").write_bytes(b"partial")
-    ok, issues = train.validate_local_model_dir(model_dir, min_total_bytes=0)
+    ok, issues = validate_local_model_dir(model_dir, min_total_bytes=0)
     assert not ok and any("incomplete download" in i for i in issues)
 
 
 def test_precision_warmup_import_order_and_non_overwrite(tmp_path: Path):
     # fp16: false must NOT silently become True
-    assert train.select_precision(cfg_bf16=True, cfg_fp16=False, bf16_supported=False) == (False, False)
-    assert train.select_precision(cfg_bf16=True, cfg_fp16=False, bf16_supported=True) == (True, False)
-    assert train.select_precision(cfg_bf16=False, cfg_fp16=True, bf16_supported=True) == (False, True)
+    assert select_precision(cfg_bf16=True, cfg_fp16=False, bf16_supported=False) == (False, False)
+    assert select_precision(cfg_bf16=True, cfg_fp16=False, bf16_supported=True) == (True, False)
+    assert select_precision(cfg_bf16=False, cfg_fp16=True, bf16_supported=True) == (False, True)
 
     # Warmup calculation
-    assert train.compute_warmup_steps(1000, 0.05) == 50
-    assert train.compute_warmup_steps(10, 0.05) == 1
+    assert compute_warmup_steps(1000, 0.05) == 50
+    assert compute_warmup_steps(10, 0.05) == 1
 
     # Unsloth MUST be imported before transformers / datasets / torch in main()
     src = (SCRIPTS_DIR / "03_train_qlora_unsloth.py").read_text()
@@ -326,10 +332,10 @@ def test_precision_warmup_import_order_and_non_overwrite(tmp_path: Path):
     assert idx_unsloth < idx_torch
 
     # make_run_dir refuses to overwrite an existing explicit run_name
-    d1 = train.make_run_dir(tmp_path, "pilot", run_name="exp1")
+    d1 = make_run_dir(tmp_path, "pilot", run_name="exp1")
     assert d1.exists()
     with pytest.raises(FileExistsError):
-        train.make_run_dir(tmp_path, "pilot", run_name="exp1")
+        make_run_dir(tmp_path, "pilot", run_name="exp1")
 
 
 # ---------------------------------------------------------------------------
@@ -389,7 +395,7 @@ def test_probe_cuda_environment_reports_sm120():
             self.cuda = _FakeCuda(archs, avail)
 
     vers = {"torch": "2.10.0+cu128", "triton": "3.6.0", "bitsandbytes": "0.49.2"}
-    ok = train.probe_cuda_environment(torch_mod=_FakeTorch(["sm_90", "sm_120"]), pkg_versions=vers)
+    ok = probe_cuda_environment(torch_mod=_FakeTorch(["sm_90", "sm_120"]), pkg_versions=vers)
     assert ok["cuda_available"] is True
     assert ok["gpu_name"] == "NVIDIA GeForce RTX 5050 Laptop GPU"
     assert ok["cuda_version"] == "12.8"
@@ -398,7 +404,7 @@ def test_probe_cuda_environment_reports_sm120():
     assert ok["triton_version"] == "3.6.0"
     assert ok["bitsandbytes_version"] == "0.49.2"
 
-    missing = train.probe_cuda_environment(torch_mod=_FakeTorch(["sm_80", "sm_90"]), pkg_versions=vers)
+    missing = probe_cuda_environment(torch_mod=_FakeTorch(["sm_80", "sm_90"]), pkg_versions=vers)
     assert missing["compute_capability"] == "12.0"
     assert missing["sm_120_supported"] is False
 
@@ -406,7 +412,7 @@ def test_probe_cuda_environment_reports_sm120():
 def test_failure_path_artifact_persistence(tmp_path: Path):
     run_dir = tmp_path / "failed_run"
     err = RuntimeError("CUDA out of memory")
-    train.persist_run_artifacts(
+    persist_run_artifacts(
         run_dir=run_dir,
         status="failed",
         peak_mem={"max_memory_allocated_gb": 7.82, "max_memory_reserved_gb": 7.99},
@@ -448,24 +454,24 @@ def test_pilot_config_group_by_length_disabled_and_approved_values():
 def test_documented_dataset_edge_cases():
     # These tests document current v2 dataset behavior without modifying existing artifacts:
     # 1. Literal \boxed{None} is currently treated as invalid
-    ans, _pos = pipe.extract_last_valid_boxed(r"The final answer is $\boxed{None}$.")
+    ans, _pos = extract_last_valid_boxed(r"The final answer is $\boxed{None}$.")
     assert ans is None
 
     # 2. Internal (non-trailing) empty \boxed{} is currently NOT stripped by strip_trailing_empty_boxed
     mid = r"Step 1.\n\[\n\boxed{}\n\]\nHence, we have proven the claim."
-    assert r"\boxed{}" in pipe.strip_trailing_empty_boxed(mid)
+    assert r"\boxed{}" in strip_trailing_empty_boxed(mid)
 
     # 3. Conservative equivalence misses (safe: quarantined rather than falsely merged)
-    assert not pipe.answers_equivalent("x = 33", "33")
-    assert not pipe.answers_equivalent("e^2", "exp(2)")
-    assert not pipe.answers_equivalent("2x", "2*x")
+    assert not answers_equivalent("x = 33", "33")
+    assert not answers_equivalent("e^2", "exp(2)")
+    assert not answers_equivalent("2x", "2*x")
 
     # 4. Mixed "Show that ... and find ..." without boxed answer classifies as proof
-    at, _fa, _p, _s = pipe.classify_and_extract(
+    at, _fa, _p, _s = classify_and_extract(
         "Show that the sum of the roots is 5 and find their product.",
         "Detailed reasoning step. " * 10,
     )
     assert at == "proof"
 
     # 5. Trailing ellipsis dots are currently stripped by RE_TRAILING_PROSE_PUNCT
-    assert pipe.norm_math_safe("What is $x=...$") == "what is x="
+    assert norm_math_safe("What is $x=...$") == "what is x="

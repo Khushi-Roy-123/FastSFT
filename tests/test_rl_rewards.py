@@ -1,10 +1,5 @@
 """Unit tests for RLVR reward functions."""
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
 from rl.rewards import correctness_reward, format_reward
 
 

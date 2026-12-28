@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import inspect
 import json
-import sys
 from pathlib import Path
 
 import torch
@@ -14,8 +13,6 @@ import yaml
 from datasets import load_dataset
 from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig, Trainer, TrainingArguments
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mathllm import PROJECT_DIR
 from mathllm.sft_utils import (

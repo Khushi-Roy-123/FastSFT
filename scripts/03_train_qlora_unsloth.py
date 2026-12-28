@@ -7,13 +7,10 @@ import argparse
 import inspect
 import json
 import math
-import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from mathllm import PROJECT_DIR
 from mathllm.math_text import file_sha256

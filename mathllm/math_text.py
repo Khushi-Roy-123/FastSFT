@@ -285,7 +285,6 @@ def _percent_to_frac(s: str) -> Fraction | None:
 def answers_equivalent_normalized(
     pred: str,
     gold: str,
-    _pipe=None,
     cache: dict[tuple[str, str], bool] | None = None,
 ) -> bool:
     """Strict match first, then normalized wrappers, percentages, MCQ labels, tuples, and SymPy."""
