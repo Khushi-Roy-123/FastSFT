@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Steps 3–6 (v2): Clean, math-safe dedup/quarantine, SFT formatting, and leakage-free splits."""
+"""Steps 3-6 (v2): Clean, math-safe dedup/quarantine, SFT formatting, and leakage-free splits."""
 
 from __future__ import annotations
 

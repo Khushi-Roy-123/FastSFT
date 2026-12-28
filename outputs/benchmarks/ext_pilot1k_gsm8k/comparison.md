@@ -15,7 +15,7 @@
 | `\boxed{}` Rate (boxed) | 36.24% | 96.59% | +60.35 pp |
 | EOS Stop Rate | 92.72% | 99.39% | +6.67 pp |
 | Mean / Median / P95 Tokens | 285.5 / 217 / 1024 | 206.4 / 190 / 356 | -79.1 mean |
-| Throughput (tok/s) | 173.4 | 247.5 | — |
+| Throughput (tok/s) | 173.4 | 247.5 | - |
 
 ## Paired McNemar Tests (Boxed)
 - **Strict**: SFT-only=439, Base-only=112, Both=176, Neither=592, exact p=`1.014e-46`

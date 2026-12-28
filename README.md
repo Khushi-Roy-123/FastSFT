@@ -1,4 +1,4 @@
-# LLM-Inference — Qwen2.5-1.5B Math Post-Training (SFT + GRPO + DoRA/QDoRA)
+# LLM-Inference: Qwen2.5-1.5B Math Post-Training (SFT + GRPO + DoRA/QDoRA)
 
 End-to-end math reasoning post-training and evaluation pipeline for `Qwen/Qwen2.5-1.5B` (base) trained on a single **NVIDIA GeForce RTX 5050 Laptop GPU (8 GB VRAM)** using `project-numina/NuminaMath-CoT`.
 
@@ -24,7 +24,7 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
   - Strict: `40` vs `21` (`both=164, neither=275`) → **`+3.80 pp`**, `95% CI [+0.76, +6.84]`, **`p = 0.0204`**
   - Normalized: `39` vs `22` (`both=171, neither=268`) → **`+3.40 pp`**, `95% CI [+0.35, +6.45]`, **`p = 0.0396`**
 - **Reasoning vs formatting:** In `GRPO-200`, `451 / 453` (**`99.6%`**) of EOS-stopped responses emitted `\boxed{}` (vs `462 / 465` for `1ep-SFT`); all remaining misses came from hitting the `1024`-token cutoff (`35 → 47`). Accuracy conditioned on `\boxed{}` jumped **`41.7% → 46.6%` (`+4.9 pp`)**.
-- **GRPO Round 2 finding (stopped at `ckpt-150`):** Hung at step `173→174` on a SymPy `simplify()` call (now guarded by a `2s` `SIGALRM` timeout). Evaluating `checkpoint-150` showed `-2.0 pp` norm vs Round 1 (`p = 0.193`, driven by `L2: -10` drift while `L1` hit `83.7%` and `L3` hit `52.4%`) — textbook KL-free (`beta=0.0`) policy drift on a harder prompt mix. **`GRPO-200` remains the best checkpoint (`42.0%`).**
+- **GRPO Round 2 finding (stopped at `ckpt-150`):** Hung at step `173→174` on a SymPy `simplify()` call (now guarded by a `2s` `SIGALRM` timeout). Evaluating `checkpoint-150` showed `-2.0 pp` norm vs Round 1 (`p = 0.193`, driven by `L2: -10` drift while `L1` hit `83.7%` and `L3` hit `52.4%`): textbook KL-free (`beta=0.0`) policy drift on a harder prompt mix. **`GRPO-200` remains the best checkpoint (`42.0%`).**
 
 ### `MATH-500` Per-Level Breakdown (Normalized Accuracy)
 
@@ -44,7 +44,7 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
 | `GSM8K test` | `pilot_8gb_1k_v2` (0.32 ep QLoRA) | 1,319 | 46.6% (615) | 66.0% (871) | 96.6% | **99.4%** |
 | **`GSM8K test`** | **`GRPO-200` (`grpo_1ep_sft_250`)** | **1,319** | **48.9% (645)** | **66.3% (875)** | **98.3%** | 99.3% |
 | `val.jsonl` (in-dist) | `pilot_8gb_1k_v2` (vs Base `14.6% / 17.3%`) | 1,913 | 27.6% (528) | 32.3% (618) | 86.9% | 89.4% |
-| `test.jsonl` (official) | `pilot_8gb_1k_v2` (vs Base `8.1%`) | 99 | 30.3% (30) | — | 90.9% | 90.9% |
+| `test.jsonl` (official) | `pilot_8gb_1k_v2` (vs Base `8.1%`) | 99 | 30.3% (30) | - | 90.9% | 90.9% |
 
 - **`GRPO-200` vs `pilot_8gb_1k_v2` on `GSM8K test` (paired exact McNemar):**
   - Strict: `110` vs `80` (`both=535, neither=594`) → **`+2.27 pp`**, `95% CI [+0.23, +4.32]`, **`p = 0.0351`**
@@ -55,7 +55,7 @@ All external evaluations use greedy decoding (`do_sample=False`, `max_new_tokens
 | Method | Stack | Trainable Params | Peak Alloc | Peak Reserved | Speed / Step |
 |---|---|---:|---:|---:|---:|
 | QLoRA SFT (`pilot_8gb_1k_v2`) | Unsloth 4-bit NF4 | 18.46M (1.18%) | ~4.2 GB | ~4.6 GB | `~5.5s` |
-| GRPO Round 2 (`max_comp=1024`) | Unsloth + TRL `GRPOTrainer` | 18.46M (1.18%) | **1.76 GB** | **1.97 GB** | `~25–29s` |
+| GRPO Round 2 (`max_comp=1024`) | Unsloth + TRL `GRPOTrainer` | 18.46M (1.18%) | **1.76 GB** | **1.97 GB** | `~25-29s` |
 | QDoRA (`use_dora=True`) | HF + PEFT 4-bit NF4 | 19.11M (1.22%) | 4.76 GB | 7.66 GB* | `~31.4s` |
 | DoRA (`use_dora=True`) | HF + PEFT `bf16` | 19.11M (1.22%) | 5.65 GB | 7.81 GB* | `~29.2s` |
 

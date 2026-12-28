@@ -12,7 +12,7 @@
 | EOS Stop Rate (%) | 75.76 | 90.91 | +15.15 |
 | Mean Gen Tokens | 530.8 | 424.8 | -106.0 |
 | P95 Gen Tokens | 1024 | 1024 | +0 |
-| Tokens / sec | 138.9 | 112.8 | — |
+| Tokens / sec | 138.9 | 112.8 | - |
 
 ## Pairwise Outcomes
 - **SFT only correct**: 25
