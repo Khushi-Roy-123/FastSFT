@@ -1,0 +1,28 @@
+# Personal study notes (do not commit)
+LEARNING_TOPICS.md
+
+# Local model weights & checkpoints
+models/
+*.safetensors
+*.bin
+*.pt
+*.pth
+outputs/runs/**/checkpoints/
+outputs/runs/**/final_adapter/
+
+# Raw & processed datasets (keep small JSON summary reports)
+data/*
+!data/reports/
+!data/reports/*.json
+
+# Large per-example prediction logs (keep summary.json & comparison.md)
+outputs/benchmarks/**/*.jsonl
+
+# Runtime caches & Python artifacts
+unsloth_compiled_cache/
+**/unsloth_compiled_cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+*.log

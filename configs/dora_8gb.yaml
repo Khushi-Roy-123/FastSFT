@@ -1,0 +1,46 @@
+# Apples-to-apples DoRA / QDoRA ablation config matching pilot_8gb_1k_v2 (QLoRA 1k)
+base_model: models/Qwen2.5-1.5B
+outputs_root: outputs/runs
+
+train_file: data/sft/train_50k.parquet
+val_file: data/sft/val_500.parquet
+prompt_column: prompt
+response_column: response
+eos_token: "<|endoftext|>"
+max_seq_length: 1536
+completion_only_loss: true
+drop_overlength: true
+
+# LoRA / DoRA hyperparameters (identical to pilot_8gb_1k_v2)
+r: 16
+lora_alpha: 32
+lora_dropout: 0.0
+bias: none
+target_modules:
+  - q_proj
+  - k_proj
+  - v_proj
+  - o_proj
+  - gate_proj
+  - up_proj
+  - down_proj
+
+# Training hyperparameters (identical to pilot_8gb_1k_v2)
+num_train_epochs: 1
+max_steps: 1000
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+learning_rate: 1.5e-4
+lr_scheduler_type: cosine
+warmup_ratio: 0.05
+weight_decay: 0.01
+max_grad_norm: 1.0
+optim: adamw_8bit
+bf16: true
+logging_steps: 10
+eval_steps: 250
+save_steps: 250
+save_total_limit: 3
+seed: 42
+dataloader_num_workers: 2

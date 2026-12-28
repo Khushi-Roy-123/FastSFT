@@ -1,0 +1,38 @@
+{
+  "best_model_checkpoint": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/outputs/runs/pilot_8gb_1k_v2/checkpoints/checkpoint-1000",
+  "best_metric": 0.4521001875400543,
+  "eval_entries": [
+    {
+      "eval_loss": 0.4630658030509949,
+      "eval_runtime": 77.9519,
+      "eval_samples_per_second": 6.389,
+      "eval_steps_per_second": 6.389,
+      "epoch": 0.08067931987333347,
+      "step": 250
+    },
+    {
+      "eval_loss": 0.4570620059967041,
+      "eval_runtime": 77.9788,
+      "eval_samples_per_second": 6.386,
+      "eval_steps_per_second": 6.386,
+      "epoch": 0.16135863974666695,
+      "step": 500
+    },
+    {
+      "eval_loss": 0.45307156443595886,
+      "eval_runtime": 78.0497,
+      "eval_samples_per_second": 6.381,
+      "eval_steps_per_second": 6.381,
+      "epoch": 0.2420379596200004,
+      "step": 750
+    },
+    {
+      "eval_loss": 0.4521001875400543,
+      "eval_runtime": 77.9306,
+      "eval_samples_per_second": 6.39,
+      "eval_steps_per_second": 6.39,
+      "epoch": 0.3227172794933339,
+      "step": 1000
+    }
+  ]
+}

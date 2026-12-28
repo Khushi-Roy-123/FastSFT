@@ -1,0 +1,77 @@
+# Unsloth + QLoRA PILOT configuration for Qwen2.5-1.5B Math SFT
+# Conservative settings approved for NVIDIA GeForce RTX 5050 Laptop GPU (8 GB VRAM, bf16)
+
+run:
+  name_prefix: "pilot_8gb"
+  # Each run writes to outputs/runs/<name_prefix>_<YYYYMMDD_HHMMSS>/ so old results are never overwritten.
+  outputs_root: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/outputs/runs"
+
+model:
+  name_or_path: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/models/Qwen2.5-1.5B"
+  max_seq_length: 1536
+  dtype: null          # Auto-detect (bfloat16 on RTX 5050 / Blackwell)
+  load_in_4bit: true   # 4-bit NF4 QLoRA via Unsloth / bitsandbytes
+  trust_remote_code: false
+
+lora:
+  r: 16
+  lora_alpha: 32       # 2 * r
+  lora_dropout: 0.0    # 0.0 enables Unsloth fast patching
+  bias: "none"
+  target_modules:
+    - q_proj
+    - k_proj
+    - v_proj
+    - o_proj
+    - gate_proj
+    - up_proj
+    - down_proj
+  use_gradient_checkpointing: "unsloth"
+  use_rslora: false
+  loftq_config: null
+  random_state: 42
+
+data:
+  # train_50k.parquet is a STRICT STRATIFIED SUBSET of train.parquet (NOT an independent split).
+  # Never evaluate on train.parquet after training on train_50k.parquet.
+  train_file: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/train_50k.parquet"
+  # val_500.parquet is a strict stratified subset of val.parquet for fast pilot evaluation.
+  val_file: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/val_500.parquet"
+  test_file: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/test.parquet"
+  prompt_column: "prompt"
+  response_column: "response"
+  completion_only_loss: true
+  drop_overlength: true   # Drop examples > max_seq_length instead of truncating answers/EOS
+  eos_token: "<|endoftext|>"
+
+training:
+  num_train_epochs: 1
+  max_steps: 1000                   # Pilot budget (~16k examples at eff_batch=16); override with --max-steps 20 for smoke test
+  per_device_train_batch_size: 1    # Conservative for 8 GB VRAM (halves fp32 LM-head logit spike)
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 16   # Effective batch size = 16
+  learning_rate: 1.5e-4
+  lr_scheduler_type: "cosine"
+  warmup_ratio: 0.05                # Converted to integer warmup_steps in code for Transformers 4.x/5.x compatibility
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  optim: "adamw_8bit"
+  bf16: true
+  fp16: false
+  group_by_length: false            # Disabled at bs=1 (no padding savings; avoids length-clustered grad-accum steps)
+  logging_steps: 10
+  eval_strategy: "steps"
+  eval_steps: 250
+  save_strategy: "steps"
+  save_steps: 250
+  save_total_limit: 3
+  load_best_model_at_end: true
+  metric_for_best_model: "eval_loss"
+  greater_is_better: false
+  seed: 42
+  report_to: "none"
+  dataloader_num_workers: 2
+
+saving:
+  save_lora_adapter: true
+  save_merged_16bit: false

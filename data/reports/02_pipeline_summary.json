@@ -1,0 +1,185 @@
+{
+  "pipeline_version": "v2_remediated",
+  "raw_train_count": 859494,
+  "raw_test_count": 100,
+  "step3_filter_drops": {
+    "empty_problem_or_sol": 0,
+    "utf8_replacement_char": 5,
+    "short_problem_lt15": 25,
+    "short_solution_lt50": 215,
+    "long_problem_gt4000": 63,
+    "long_solution_gt8000": 17,
+    "cjk_characters": 2093,
+    "media_asy_or_url": 7668,
+    "diagram_reference": 2598,
+    "short_after_empty_box_strip": 0
+  },
+  "step3_cleaned_count": 846810,
+  "step3_retention_pct": 98.52,
+  "step3_answer_types": {
+    "boxed": 814622,
+    "proof": 29710,
+    "unboxed_other": 2478
+  },
+  "step4_dedup_and_quarantine": {
+    "leaked_vs_test_removed": 75,
+    "exact_problem_solution_dups_removed": 6817,
+    "duplicate_groups_total": 28802,
+    "duplicate_rows_total": 76387,
+    "agreed_string_groups": 20484,
+    "equiv_resolved_via_math": 147,
+    "proof_or_unboxed_groups": 142,
+    "quarantined_conflict_groups": 8029,
+    "quarantined_rows": 23654,
+    "duplicate_rows_collapsed": 31960
+  },
+  "step4_deduped_count": 784304,
+  "step4_quarantined_path": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/quarantined/conflicting_duplicates.parquet",
+  "step4_retention_pct_of_raw": 91.25,
+  "ranking_order": [
+    "validity_tier DESC (boxed=2, proof=1, unboxed_other=0)",
+    "cleanliness_score DESC (no rubric artifact, no empty boxed, boxed near end, >=150 chars)",
+    "length_tier DESC ([400,2500]=2, [200,3500]=1, else=0)",
+    "abs(sol_len - 1200) ASC",
+    "source_priority DESC (FINAL tie-breaker only)"
+  ],
+  "step5_template": {
+    "prompt": "### Problem:\n{problem}\n\n### Solution:\n",
+    "response": "{solution}<|endoftext|>",
+    "eos_token": "<|endoftext|>",
+    "note": "Completion-friendly base-model format; preserves boxed, proof, and unboxed_other examples."
+  },
+  "step6_splits": {
+    "train": {
+      "count": 782304,
+      "path": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/train.parquet",
+      "sha256": "10fe5582049b6467f3eb1fa516461be1df5a404e95888791dd43916b5dbab764",
+      "sources": {
+        "cn_k12": 264970,
+        "orca_math": 141486,
+        "olympiads": 136633,
+        "synthetic_math": 135204,
+        "synthetic_amc": 61348,
+        "aops_forum": 28747,
+        "math": 6564,
+        "gsm8k": 4033,
+        "amc_aime": 3319
+      },
+      "answer_types": {
+        "boxed": 750994,
+        "proof": 28936,
+        "unboxed_other": 2374
+      },
+      "independent_split": true
+    },
+    "train_50k": {
+      "count": 50000,
+      "path": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/train_50k.parquet",
+      "sha256": "af3c78520970ee3078baf24b84759a6b14c8be9b0319ed6c737ed0bb48eae64e",
+      "sources": {
+        "cn_k12": 16935,
+        "orca_math": 9043,
+        "olympiads": 8733,
+        "synthetic_math": 8641,
+        "synthetic_amc": 3921,
+        "aops_forum": 1837,
+        "math": 420,
+        "gsm8k": 258,
+        "amc_aime": 212
+      },
+      "answer_types": {
+        "boxed": 47978,
+        "proof": 1862,
+        "unboxed_other": 160
+      },
+      "independent_split": false,
+      "subset_of": "train",
+      "overlap_with_train": 50000,
+      "warning": "Strict stratified subset of train.parquet; never evaluate on train.parquet after training on train_50k."
+    },
+    "val": {
+      "count": 2000,
+      "path": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/val.parquet",
+      "sha256": "80de4b4ee4e85355b9ff1e1c5c3637dcbcc3972b5aead5f654da962120391bf0",
+      "sources": {
+        "cn_k12": 678,
+        "orca_math": 362,
+        "olympiads": 349,
+        "synthetic_math": 346,
+        "synthetic_amc": 157,
+        "aops_forum": 73,
+        "math": 17,
+        "gsm8k": 10,
+        "amc_aime": 8
+      },
+      "answer_types": {
+        "boxed": 1913,
+        "proof": 78,
+        "unboxed_other": 9
+      },
+      "independent_split": true
+    },
+    "val_500": {
+      "count": 500,
+      "path": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/val_500.parquet",
+      "sha256": "c518ee08bbc43c8d1efcdab86a17f4484ceaa241cb10de39afbc69980f551921",
+      "sources": {
+        "cn_k12": 172,
+        "orca_math": 90,
+        "olympiads": 87,
+        "synthetic_math": 86,
+        "synthetic_amc": 39,
+        "aops_forum": 18,
+        "math": 4,
+        "gsm8k": 2,
+        "amc_aime": 2
+      },
+      "answer_types": {
+        "boxed": 482,
+        "proof": 13,
+        "unboxed_other": 5
+      },
+      "independent_split": false,
+      "subset_of": "val",
+      "overlap_with_val": 500
+    },
+    "test": {
+      "count": 100,
+      "path": "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/test.parquet",
+      "sha256": "05118f2d5320182f55c8af6d4132590bca243c0390e89887448ec47d047b4709",
+      "sources": {
+        "cn_k12": 35,
+        "synthetic_math": 21,
+        "orca_math": 20,
+        "olympiads": 13,
+        "aops_forum": 3,
+        "gsm8k": 3,
+        "synthetic_amc": 3,
+        "amc_aime": 1,
+        "math": 1
+      },
+      "answer_types": {
+        "boxed": 99,
+        "proof": 1
+      },
+      "independent_split": true
+    }
+  },
+  "cross_split_leakage_checks": {
+    "train_val_ws": 0,
+    "train_val_math_safe": 0,
+    "train_test_ws": 0,
+    "train_test_math_safe": 0,
+    "val_test_ws": 0,
+    "val_test_math_safe": 0,
+    "train_50k_val_ws": 0,
+    "train_50k_val_math_safe": 0,
+    "train_50k_test_ws": 0,
+    "train_50k_test_math_safe": 0,
+    "train_50k_outside_train": 0,
+    "val_500_outside_val": 0,
+    "train_internal_dup_math_safe": 0,
+    "val_internal_dup_math_safe": 0
+  },
+  "seed": 42
+}
