@@ -139,6 +139,8 @@ class SFTTrainer:
         input_ids = batch["input_ids"]
         labels = batch["labels"]
         attn_mask = batch.get("attention_mask")
+        doc_ids = batch.get("doc_ids")
+        pos_ids = batch.get("position_ids")
 
         # Causal shift: predict token t+1 from position t
         shift_labels = labels[:, 1:]
@@ -148,7 +150,12 @@ class SFTTrainer:
             and self._hidden_fn is not None
             and self._lm_head_w is not None
         ):
-            hidden = self._hidden_fn(input_ids, attn_mask) if self.spec.hidden_forward is None else self.spec.hidden_forward(self.model, input_ids, attn_mask)
+            if self.spec.hidden_forward is not None:
+                hidden = self.spec.hidden_forward(self.model, input_ids, attn_mask)
+            elif doc_ids is not None:
+                hidden = self._hidden_fn(input_ids, attn_mask, doc_ids=doc_ids, position_ids=pos_ids)
+            else:
+                hidden = self._hidden_fn(input_ids, attn_mask)
             shift_hidden = hidden[:, :-1, :]
             return fast_linear_cross_entropy(
                 shift_hidden,
@@ -157,11 +164,18 @@ class SFTTrainer:
                 ignore_index=self.spec.ignore_index,
                 chunk_size=self.tradeoff.ce_chunk_size,
                 softcap=self.spec.logit_softcap,
+                label_smoothing=self.tradeoff.label_smoothing,
                 recompute_logits=self.tradeoff.ce_recompute_logits,
                 use_triton=self.tradeoff.use_triton,
             )
 
-        out = self.model(input_ids, attention_mask=attn_mask) if attn_mask is not None else self.model(input_ids)
+        kwargs = {}
+        if attn_mask is not None:
+            kwargs["attention_mask"] = attn_mask
+        if doc_ids is not None:
+            kwargs["doc_ids"] = doc_ids
+            kwargs["position_ids"] = pos_ids
+        out = self.model(input_ids, **kwargs)
         logits = out.logits if hasattr(out, "logits") else out
         shift_logits = logits[:, :-1, :]
         use_ce_triton = self.tradeoff.use_triton and self.tradeoff.ce_mode != "eager"
@@ -170,6 +184,7 @@ class SFTTrainer:
             shift_labels,
             ignore_index=self.spec.ignore_index,
             softcap=self.spec.logit_softcap,
+            label_smoothing=self.tradeoff.label_smoothing,
             inplace=self.tradeoff.ce_inplace,
             use_triton=use_ce_triton,
         )

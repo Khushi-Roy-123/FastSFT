@@ -1,4 +1,4 @@
-"""Sequence packing and completion-only collation utilities for SFT."""
+"""Leak-free sequence packing and completion-only collation utilities for SFT."""
 
 from __future__ import annotations
 
@@ -8,12 +8,41 @@ from typing import Sequence
 import torch
 
 
+def build_packed_causal_mask(
+    doc_ids: torch.Tensor,
+    dtype: torch.dtype | None = None,
+) -> torch.Tensor:
+    """Build a block-diagonal causal attention mask from ``doc_ids`` of shape ``(B, S)``.
+
+    Token ``i`` can attend to token ``j`` if and only if:
+        - ``j <= i`` (causal), AND
+        - ``doc_ids[b, i] == doc_ids[b, j]`` (same packed document), AND
+        - ``doc_ids[b, j] >= 0`` (not padding).
+
+    Returns a boolean mask of shape ``(B, 1, S, S)`` (``True`` = allowed to attend)
+    compatible directly with ``F.scaled_dot_product_attention(..., attn_mask=mask)``,
+    or an additive float mask if ``dtype`` is specified.
+    """
+    B, S = doc_ids.shape
+    pos = torch.arange(S, device=doc_ids.device)
+    causal = pos.unsqueeze(0) >= pos.unsqueeze(1)  # (S, S), i >= j
+    same_doc = doc_ids.unsqueeze(2) == doc_ids.unsqueeze(1)  # (B, S, S)
+    not_pad = doc_ids.unsqueeze(1) >= 0  # (B, 1, S)
+    allowed = (same_doc & causal.unsqueeze(0) & not_pad).unsqueeze(1)  # (B, 1, S, S)
+    if dtype is None:
+        return allowed
+    zero = torch.zeros((), device=doc_ids.device, dtype=dtype)
+    neg_inf = torch.tensor(torch.finfo(dtype).min, device=doc_ids.device, dtype=dtype)
+    return torch.where(allowed, zero, neg_inf)
+
+
 @dataclass
 class CompletionOnlyCollator:
-    """Pad variable-length ``(input_ids, labels)`` items with completion-only masking.
+    """Pad variable-length ``(input_ids, labels[, doc_ids, position_ids])`` batches.
 
     Safely handles models where ``pad_token_id == eos_token_id`` by masking
     padding positions directly by sequence length rather than token ID.
+    Padding positions receive ``doc_ids = -1`` so packed causal masks block them.
     """
 
     pad_token_id: int
@@ -31,6 +60,9 @@ class CompletionOnlyCollator:
         input_ids = torch.full((bsz, max_len), self.pad_token_id, dtype=torch.long)
         labels = torch.full((bsz, max_len), self.ignore_index, dtype=torch.long)
         attention_mask = torch.zeros((bsz, max_len), dtype=torch.long)
+        has_doc = any("doc_ids" in item for item in batch)
+        doc_ids = torch.full((bsz, max_len), -1, dtype=torch.long) if has_doc else None
+        position_ids = torch.zeros((bsz, max_len), dtype=torch.long) if has_doc else None
 
         for i, item in enumerate(batch):
             seq = item["input_ids"]
@@ -39,21 +71,32 @@ class CompletionOnlyCollator:
             input_ids[i, :n] = torch.as_tensor(seq, dtype=torch.long)
             labels[i, :n] = torch.as_tensor(lbl, dtype=torch.long)
             attention_mask[i, :n] = 1
+            if doc_ids is not None and position_ids is not None:
+                if "doc_ids" in item:
+                    doc_ids[i, :n] = torch.as_tensor(item["doc_ids"], dtype=torch.long)
+                    position_ids[i, :n] = torch.as_tensor(item["position_ids"], dtype=torch.long)
+                else:
+                    doc_ids[i, :n] = 0
+                    position_ids[i, :n] = torch.arange(n, dtype=torch.long)
 
-        return {
+        out = {
             "input_ids": input_ids,
             "labels": labels,
             "attention_mask": attention_mask,
         }
+        if doc_ids is not None and position_ids is not None:
+            out["doc_ids"] = doc_ids
+            out["position_ids"] = position_ids
+        return out
 
 
 class SequencePacker:
     """Pack short tokenized examples into dense fixed-length training sequences.
 
-    Eliminates wasted compute on padding tokens during SFT. Each packed chunk
-    preserves per-token ``labels`` (so prompt tokens stay masked as ``-100``) and
-    inserts an ``ignore_index`` boundary at the start of each concatenated
-    example so gradients never leak across example boundaries.
+    Emits ``doc_ids`` and reset ``position_ids`` per packed document so attention
+    masks remain **100% leak-free** (no cross-document attention) and RoPE sees
+    each document starting at position ``0``. Also masks the first label token of
+    each appended document so cross-document next-token loss is zero.
     """
 
     def __init__(self, max_seq_len: int, pad_token_id: int, ignore_index: int = -100) -> None:
@@ -64,34 +107,47 @@ class SequencePacker:
         self.ignore_index = ignore_index
 
     def pack(self, examples: Sequence[dict[str, Sequence[int]]]) -> list[dict[str, list[int]]]:
-        """Return a list of packed ``{"input_ids": ..., "labels": ...}`` sequences."""
+        """Return packed dicts with ``input_ids``, ``labels``, ``doc_ids``, ``position_ids``."""
         packed: list[dict[str, list[int]]] = []
         cur_ids: list[int] = []
         cur_lbl: list[int] = []
+        cur_doc: list[int] = []
+        cur_pos: list[int] = []
+        doc_idx = 0
 
         for ex in examples:
-            ids = list(ex["input_ids"])
-            lbl = list(ex["labels"])
+            ids = list(ex["input_ids"])[: self.max_seq_len]
+            lbl = list(ex["labels"])[: self.max_seq_len]
             if not ids:
                 continue
-            if len(ids) > self.max_seq_len:
-                ids = ids[: self.max_seq_len]
-                lbl = lbl[: self.max_seq_len]
 
-            # Boundary protection: mask first label token of a newly appended sequence
+            if cur_ids and len(cur_ids) + len(ids) > self.max_seq_len:
+                packed.append({
+                    "input_ids": cur_ids,
+                    "labels": cur_lbl,
+                    "doc_ids": cur_doc,
+                    "position_ids": cur_pos,
+                })
+                cur_ids, cur_lbl, cur_doc, cur_pos = [], [], [], []
+                doc_idx = 0
+
             if cur_ids:
+                # Boundary protection: mask first label token of newly appended document
                 lbl = [self.ignore_index] + lbl[1:]
 
-            if len(cur_ids) + len(ids) > self.max_seq_len:
-                packed.append({"input_ids": cur_ids, "labels": cur_lbl})
-                cur_ids = list(ex["input_ids"][: self.max_seq_len])
-                cur_lbl = list(ex["labels"][: self.max_seq_len])
-            else:
-                cur_ids.extend(ids)
-                cur_lbl.extend(lbl)
+            cur_ids.extend(ids)
+            cur_lbl.extend(lbl)
+            cur_doc.extend([doc_idx] * len(ids))
+            cur_pos.extend(range(len(ids)))
+            doc_idx += 1
 
         if cur_ids:
-            packed.append({"input_ids": cur_ids, "labels": cur_lbl})
+            packed.append({
+                "input_ids": cur_ids,
+                "labels": cur_lbl,
+                "doc_ids": cur_doc,
+                "position_ids": cur_pos,
+            })
         return packed
 
     @staticmethod

@@ -123,6 +123,15 @@ $$
 
 When `softcap > 0` (e.g. Gemma-style models), $x$ is transformed as $x_c = s \cdot \tanh(x / s)$ and the gradient includes the exact chain-rule factor $1 - \tanh^2(x / s)$.
 
+When `label_smoothing` $\alpha \in [0, 1)$ is enabled:
+
+$$
+\mathcal{L}_i = \text{lse}_i - (1 - \alpha) x_{i, y_i} - \frac{\alpha}{V}\sum_{j=1}^{V} x_{i, j}, \qquad
+\frac{\partial \mathcal{L}_i}{\partial x_{i, j}} = \frac{1}{N_{\text{valid}}}\left(p_{i,j} - (1 - \alpha)\mathbb{1}[j = y_i] - \frac{\alpha}{V}\right)
+$$
+
+Passing **`inplace=True`** to `fast_cross_entropy` overwrites `logits` directly with `dlogits` during backward, eliminating the extra `(M, V)` allocation. On an RTX 5050 8 GB at `2x512x151936`, this cuts latency to **`3.156 ms` (`9.6x` faster than eager, `0.92x` Unsloth)** and peak VRAM to **`296.8 MB` (`2.0x` less than Unsloth, `7.0x` less than eager)**.
+
 ### Chunked Linear + Cross-Entropy (`fast_linear_cross_entropy`)
 
 Chunks along the token axis with size `ce_chunk_size`:
@@ -156,3 +165,31 @@ $$
 - **Autocast-safe:** Casts `x`, `w`, `A`, `B` to the actual output dtype returned by `F.linear` (handles `bf16` autocast over `fp32` base weights seamlessly).
 - **Quantized base support:** When wrapping `bitsandbytes` `Linear4bit` or `Linear8bitLt`, delegates the frozen quantized matmul to the wrapped module while keeping the LoRA branch analytic.
 - **Zero-overhead export:** `merge_to_linear()` folds `(scale * B @ A)` back into a plain `nn.Linear` for fast inference.
+
+---
+
+## 6. Fused LayerNorm (`fastsft/kernels/layernorm.py`)
+
+Supports GPT-2 / OPT / Falcon / custom pre-LN models with optional bias:
+
+$$
+\mu = \frac{1}{N}\sum_{j=1}^{N} x_j, \quad
+r = \frac{1}{\sqrt{\frac{1}{N}\sum_{j=1}^{N} (x_j - \mu)^2 + \varepsilon}}, \quad
+\hat{x}_j = (x_j - \mu) r, \quad
+y_j = \hat{x}_j w_j + b_j
+$$
+
+Saves only 1D `mean` and `rstd` per row (8 bytes/row) and uses a deterministic 2-stage reduction for `dw` and `db` without atomic contention.
+
+---
+
+## 7. Fused GeGLU (`fastsft/kernels/geglu.py`)
+
+Supports Gemma / Gemma-2 / Gemma-3 and custom GeGLU architectures using the tanh GELU approximation:
+
+$$
+k = \sqrt{\frac{2}{\pi}}, \quad a = 0.044715, \quad t = \tanh\!\left(k(g + a g^3)\right), \quad
+y = \frac{1}{2} g (1 + t) \cdot u
+$$
+
+Exposes the same explicit `fused_recompute` vs `fused_cache` vs `eager` tradeoff knob as `SwiGLU`.

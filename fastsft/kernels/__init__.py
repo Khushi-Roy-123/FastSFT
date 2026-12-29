@@ -21,7 +21,9 @@ def can_use_triton(tensor: torch.Tensor, enabled: bool = True) -> bool:
 
 
 from fastsft.kernels.rmsnorm import fast_rmsnorm  # noqa: E402
+from fastsft.kernels.layernorm import fast_layernorm  # noqa: E402
 from fastsft.kernels.swiglu import fast_swiglu  # noqa: E402
+from fastsft.kernels.geglu import fast_geglu  # noqa: E402
 from fastsft.kernels.rope import fast_rope  # noqa: E402
 from fastsft.kernels.cross_entropy import (  # noqa: E402
     fast_cross_entropy,
@@ -33,7 +35,9 @@ __all__ = [
     "HAS_TRITON",
     "can_use_triton",
     "fast_rmsnorm",
+    "fast_layernorm",
     "fast_swiglu",
+    "fast_geglu",
     "fast_rope",
     "fast_cross_entropy",
     "fast_linear_cross_entropy",

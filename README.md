@@ -2,13 +2,15 @@
 
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3b6ea5?style=flat-square)](pyproject.toml)
 [![Triton 3.8](https://img.shields.io/badge/Triton-3.8.0-4e8c6f?style=flat-square)](docs/kernels.md)
-[![pytest 33 passed](https://img.shields.io/badge/pytest-33%20passed-4e8c6f?style=flat-square)](tests/)
+[![CI](https://github.com/Khushi-Roy-123/FastSFT/actions/workflows/ci.yml/badge.svg)](https://github.com/Khushi-Roy-123/FastSFT/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-3b6ea5?style=flat-square)](LICENSE)
 
 A **model-agnostic**, **Triton-kernel-accelerated** supervised fine-tuning (SFT) framework for custom PyTorch language models (`nn.Module`) and Hugging Face models, where the developer explicitly controls the **speed vs VRAM tradeoff**.
 
 ## Highlights
 
-- **Custom fused Triton kernels (forward + backward):** `RMSNorm`, `SwiGLU` (recompute vs cache), GQA-aware `RoPE` (optional in-place), online-softmax `Cross-Entropy` (with optional softcapping), chunked `Linear + Cross-Entropy`, and analytic-backward `FusedLoRALinear` (standard & `bitsandbytes` NF4/INT8).
+- **Custom fused Triton kernels (forward + backward):** `RMSNorm`, `LayerNorm`, `SwiGLU`, `GeGLU` (recompute vs cache), GQA-aware `RoPE` (optional in-place), online-softmax `Cross-Entropy` (with `inplace=True`, `softcap`, and `label_smoothing`), chunked `Linear + Cross-Entropy`, and analytic-backward `FusedLoRALinear` (standard & `bitsandbytes` NF4/INT8).
+- **Leak-free sequence packing:** `SequencePacker` emits `doc_ids` and reset `position_ids` paired with `build_packed_causal_mask()` so packed documents never attend across boundaries.
 - **Near-Unsloth kernel performance:** Measured on an **RTX 5050 Laptop 8 GB (`sm_120`, Triton `3.8.0`, PyTorch `2.14.1+cu132`)**, hitting **`1.00x` Unsloth speed on wide RMSNorm (`20.5x` vs PyTorch eager)**, **`0.99x` on 32k-vocab Cross-Entropy**, and **`0.92x` on 152k-vocab Cross-Entropy (`3.156 ms`, `9.6x` faster than eager) with HALF of Unsloth's peak VRAM (`296.8 MB` vs `593.5 MB`)** via `inplace=True`!
 - **Up to `5.42x` less training VRAM** with explicit presets (`max_speed`, `balanced`, `low_vram`, `extreme_vram`) plus individual knob overrides and an analytical `estimate_memory()` / `recommend_profile()` planner.
 - **Zero model lock-in:** Works on any custom decoder-only Transformer via `ModelSpec` auto-detection or explicit hook registration.

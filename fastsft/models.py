@@ -16,8 +16,10 @@ from torch.utils.checkpoint import checkpoint as torch_checkpoint
 
 from fastsft.config import TradeoffConfig
 from fastsft.kernels.lora import FusedLoRALinear
+from fastsft.kernels.layernorm import fast_layernorm
 from fastsft.kernels.rmsnorm import fast_rmsnorm
 from fastsft.kernels.swiglu import fast_swiglu
+from fastsft.kernels.geglu import fast_geglu
 
 
 @dataclass
@@ -51,7 +53,9 @@ class PatchReport:
 
     profile_name: str
     rmsnorm_patched: int = 0
+    layernorm_patched: int = 0
     swiglu_patched: int = 0
+    geglu_patched: int = 0
     lora_patched: int = 0
     quantized_linears: int = 0
     checkpointed_layers: int = 0
@@ -66,7 +70,8 @@ class PatchReport:
     def summary(self) -> str:
         return (
             f"PatchReport(profile={self.profile_name}, rmsnorm={self.rmsnorm_patched}, "
-            f"swiglu={self.swiglu_patched}, lora={self.lora_patched}, "
+            f"layernorm={self.layernorm_patched}, swiglu={self.swiglu_patched}, "
+            f"geglu={self.geglu_patched}, lora={self.lora_patched}, "
             f"quant={self.quantized_linears}, ckpt_layers={self.checkpointed_layers}, "
             f"trainable={self.trainable_params:,}/{self.total_params:,} ({self.trainable_pct:.2f}%))"
         )
@@ -86,6 +91,29 @@ class FastRMSNorm(nn.Module):
 
     def extra_repr(self) -> str:
         return f"dim={self.weight.numel()}, eps={self.eps}, triton={self.use_triton}"
+
+
+class FastLayerNorm(nn.Module):
+    """Drop-in replacement for ``nn.LayerNorm`` using the fused Triton kernel."""
+
+    def __init__(
+        self,
+        weight: nn.Parameter,
+        bias: nn.Parameter | None = None,
+        eps: float = 1e-5,
+        use_triton: bool = True,
+    ) -> None:
+        super().__init__()
+        self.weight = weight
+        self.bias = bias
+        self.eps = float(eps)
+        self.use_triton = use_triton
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return fast_layernorm(x, self.weight, self.bias, eps=self.eps, use_triton=self.use_triton)
+
+    def extra_repr(self) -> str:
+        return f"dim={self.weight.numel()}, eps={self.eps}, bias={self.bias is not None}, triton={self.use_triton}"
 
 
 class FastSwiGLUMLP(nn.Module):
@@ -110,6 +138,31 @@ class FastSwiGLUMLP(nn.Module):
         gate = self.gate_proj(x)
         up = self.up_proj(x)
         act = fast_swiglu(gate, up, mode=self.mode, use_triton=self.use_triton)
+        return self.down_proj(act)
+
+
+class FastGeGLUMLP(nn.Module):
+    """Drop-in replacement for GeGLU MLP blocks (``down(gelu_tanh(gate(x)) * up(x))``)."""
+
+    def __init__(
+        self,
+        gate_proj: nn.Module,
+        up_proj: nn.Module,
+        down_proj: nn.Module,
+        mode: str = "fused_recompute",
+        use_triton: bool = True,
+    ) -> None:
+        super().__init__()
+        self.gate_proj = gate_proj
+        self.up_proj = up_proj
+        self.down_proj = down_proj
+        self.mode = mode
+        self.use_triton = use_triton
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        gate = self.gate_proj(x)
+        up = self.up_proj(x)
+        act = fast_geglu(gate, up, mode=self.mode, use_triton=self.use_triton)
         return self.down_proj(act)
 
 
@@ -148,8 +201,25 @@ def _is_rmsnorm(name: str, module: nn.Module, spec: ModelSpec) -> bool:
     )
 
 
+def _is_geglu_mlp(module: nn.Module, spec: ModelSpec) -> bool:
+    if isinstance(module, (FastSwiGLUMLP, FastGeGLUMLP)):
+        return False
+    cls_name = type(module).__name__.lower()
+    has_projs = (
+        hasattr(module, spec.mlp_gate_attr)
+        and hasattr(module, spec.mlp_up_attr)
+        and hasattr(module, spec.mlp_down_attr)
+    )
+    if not has_projs:
+        return False
+    if "geglu" in cls_name or "gemma" in cls_name:
+        return True
+    act_fn = getattr(module, "act_fn", None)
+    return act_fn is not None and "gelu" in type(act_fn).__name__.lower()
+
+
 def _is_swiglu_mlp(module: nn.Module, spec: ModelSpec) -> bool:
-    if isinstance(module, FastSwiGLUMLP):
+    if isinstance(module, (FastSwiGLUMLP, FastGeGLUMLP)) or _is_geglu_mlp(module, spec):
         return False
     return (
         hasattr(module, spec.mlp_gate_attr)
@@ -234,14 +304,38 @@ def _patch_recursive(
     for child_name, child in list(parent.named_children()):
         full_name = f"{prefix}.{child_name}" if prefix else child_name
 
-        # 1. RMSNorm fusion
+        # 1a. RMSNorm fusion
         if config.rmsnorm_kernel and _is_rmsnorm(full_name, child, spec):
             eps = _get_eps(child, spec.rmsnorm_eps_attr)
             _replace_child(parent, child_name, FastRMSNorm(child.weight, eps=eps, use_triton=config.use_triton))
             report.rmsnorm_patched += 1
             continue
 
-        # 2. SwiGLU MLP fusion (still recurse inside to patch LoRA on gate/up/down!)
+        # 1b. LayerNorm fusion
+        if config.layernorm_kernel and isinstance(child, nn.LayerNorm) and child.weight is not None:
+            _replace_child(
+                parent,
+                child_name,
+                FastLayerNorm(child.weight, child.bias, eps=child.eps, use_triton=config.use_triton),
+            )
+            report.layernorm_patched += 1
+            continue
+
+        # 2a. GeGLU MLP fusion (check before SwiGLU since both have gate/up/down)
+        if config.geglu_mode != "eager" and _is_geglu_mlp(child, spec):
+            wrapped = FastGeGLUMLP(
+                getattr(child, spec.mlp_gate_attr),
+                getattr(child, spec.mlp_up_attr),
+                getattr(child, spec.mlp_down_attr),
+                mode=config.geglu_mode,
+                use_triton=config.use_triton,
+            )
+            _replace_child(parent, child_name, wrapped)
+            report.geglu_patched += 1
+            _patch_recursive(wrapped, full_name, config, spec, report)
+            continue
+
+        # 2b. SwiGLU MLP fusion (still recurse inside to patch LoRA on gate/up/down!)
         if config.swiglu_mode != "eager" and _is_swiglu_mlp(child, spec):
             wrapped = FastSwiGLUMLP(
                 getattr(child, spec.mlp_gate_attr),

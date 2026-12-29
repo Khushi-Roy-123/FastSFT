@@ -27,13 +27,16 @@ class TradeoffConfig:
     # Low-level Triton kernels
     use_triton: bool = True
     rmsnorm_kernel: bool = True
+    layernorm_kernel: bool = True
     swiglu_mode: SwiGLUMode = "fused_recompute"
+    geglu_mode: SwiGLUMode = "fused_recompute"
     rope_kernel: bool = True
     rope_inplace: bool = True
     ce_mode: CEMode = "linear_chunked"
     ce_chunk_size: int = 1024
     ce_inplace: bool = True
     ce_recompute_logits: bool = True
+    label_smoothing: float = 0.0
     fused_lora: bool = True
 
     # Activation memory & compute
@@ -57,6 +60,10 @@ class TradeoffConfig:
     def validate(self) -> None:
         if self.swiglu_mode not in ("eager", "fused_cache", "fused_recompute"):
             raise ValueError(f"Invalid swiglu_mode: {self.swiglu_mode!r}")
+        if self.geglu_mode not in ("eager", "fused_cache", "fused_recompute"):
+            raise ValueError(f"Invalid geglu_mode: {self.geglu_mode!r}")
+        if not (0.0 <= self.label_smoothing < 1.0):
+            raise ValueError(f"label_smoothing must be in [0, 1), got {self.label_smoothing}")
         if self.ce_mode not in ("eager", "fused", "linear_chunked"):
             raise ValueError(f"Invalid ce_mode: {self.ce_mode!r}")
         if self.ce_chunk_size <= 0:

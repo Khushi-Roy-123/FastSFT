@@ -12,7 +12,7 @@ from fastsft.models import (
     PatchReport,
     patch_model,
 )
-from fastsft.data import CompletionOnlyCollator, SequencePacker
+from fastsft.data import CompletionOnlyCollator, SequencePacker, build_packed_causal_mask
 from fastsft.trainer import SFTTrainer, TrainConfig, TrainResult
 
 __version__ = "0.1.0"
@@ -30,6 +30,7 @@ __all__ = [
     "patch_model",
     "CompletionOnlyCollator",
     "SequencePacker",
+    "build_packed_causal_mask",
     "SFTTrainer",
     "TrainConfig",
     "TrainResult",

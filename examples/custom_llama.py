@@ -1,7 +1,7 @@
-"""Minimal, standalone custom decoder-only Transformer (Llama/SwiGLU/RoPE/GQA style).
+"""Standalone custom decoder-only Transformer (Llama/SwiGLU/RoPE/GQA style).
 
-Demonstrates how ANY custom PyTorch language model plugs into ``fastsft`` without
-requiring Hugging Face Transformers.
+Supports leak-free packed sequence training via ``doc_ids`` (block-diagonal
+causal attention mask) and reset ``position_ids`` for RoPE.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from fastsft.data import build_packed_causal_mask
 from fastsft.kernels.rope import fast_rope
 
 
@@ -84,20 +85,40 @@ class GroupedQueryAttention(nn.Module):
         self.v_proj = nn.Linear(cfg.hidden_size, self.n_kv_heads * self.head_dim, bias=False)
         self.o_proj = nn.Linear(self.n_heads * self.head_dim, cfg.hidden_size, bias=False)
 
-    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         B, S, _ = x.shape
         q = self.q_proj(x).view(B, S, self.n_heads, self.head_dim).transpose(1, 2)
         k = self.k_proj(x).view(B, S, self.n_kv_heads, self.head_dim).transpose(1, 2)
         v = self.v_proj(x).view(B, S, self.n_kv_heads, self.head_dim).transpose(1, 2)
 
-        q, k = fast_rope(q, k, cos, sin, inplace=self.rope_inplace, use_triton=self.use_fast_rope)
+        if position_ids is not None:
+            # Per-document reset RoPE positions (supports packed sequences cleanly)
+            cos_p = cos[position_ids].unsqueeze(1).to(q.dtype)  # (B, 1, S, D/2)
+            sin_p = sin[position_ids].unsqueeze(1).to(q.dtype)
+            cos_full = torch.cat((cos_p, cos_p), dim=-1)
+            sin_full = torch.cat((sin_p, sin_p), dim=-1)
+            d = q.shape[-1] // 2
+            q = q * cos_full + torch.cat((-q[..., d:], q[..., :d]), dim=-1) * sin_full
+            k = k * cos_full + torch.cat((-k[..., d:], k[..., :d]), dim=-1) * sin_full
+        else:
+            q, k = fast_rope(q, k, cos, sin, inplace=self.rope_inplace, use_triton=self.use_fast_rope)
 
         if self.n_kv_heads != self.n_heads:
             rep = self.n_heads // self.n_kv_heads
             k = k.repeat_interleave(rep, dim=1)
             v = v.repeat_interleave(rep, dim=1)
 
-        attn = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+        if attn_mask is not None:
+            attn = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask)
+        else:
+            attn = F.scaled_dot_product_attention(q, k, v, is_causal=True)
         return self.o_proj(attn.transpose(1, 2).contiguous().view(B, S, -1))
 
 
@@ -109,8 +130,15 @@ class DecoderBlock(nn.Module):
         self.post_attn_norm = RMSNorm(cfg.hidden_size, eps=cfg.rms_eps)
         self.mlp = SwiGLUMLP(cfg.hidden_size, cfg.intermediate_size)
 
-    def forward(self, x: torch.Tensor, cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        x = x + self.attn(self.input_norm(x), cos, sin)
+    def forward(
+        self,
+        x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
+        attn_mask: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        x = x + self.attn(self.input_norm(x), cos, sin, attn_mask=attn_mask, position_ids=position_ids)
         x = x + self.mlp(self.post_attn_norm(x))
         return x
 
@@ -127,12 +155,28 @@ class CustomDecoderLM(nn.Module):
         self.norm = RMSNorm(cfg.hidden_size, eps=cfg.rms_eps)
         self.lm_head = nn.Linear(cfg.hidden_size, cfg.vocab_size, bias=False)
 
-    def forward_hidden(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> torch.Tensor:
+    def forward_hidden(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        doc_ids: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         h = self.embed(input_ids)
-        cos, sin = self.rope.get(input_ids.shape[1], h.dtype)
+        max_pos = int(position_ids.max().item()) + 1 if position_ids is not None else input_ids.shape[1]
+        cos, sin = self.rope.get(max(max_pos, input_ids.shape[1]), h.dtype)
+        attn_mask = build_packed_causal_mask(doc_ids) if doc_ids is not None else None
         for layer in self.layers:
-            h = layer(h, cos, sin)
+            h = layer(h, cos, sin, attn_mask=attn_mask, position_ids=position_ids)
         return self.norm(h)
 
-    def forward(self, input_ids: torch.Tensor, attention_mask: torch.Tensor | None = None) -> torch.Tensor:
-        return self.lm_head(self.forward_hidden(input_ids, attention_mask))
+    def forward(
+        self,
+        input_ids: torch.Tensor,
+        attention_mask: torch.Tensor | None = None,
+        doc_ids: torch.Tensor | None = None,
+        position_ids: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        return self.lm_head(
+            self.forward_hidden(input_ids, attention_mask, doc_ids=doc_ids, position_ids=position_ids)
+        )

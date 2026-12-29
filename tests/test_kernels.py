@@ -8,6 +8,8 @@ from fastsft.kernels import (
     HAS_TRITON,
     FusedLoRALinear,
     fast_cross_entropy,
+    fast_geglu,
+    fast_layernorm,
     fast_linear_cross_entropy,
     fast_rmsnorm,
     fast_rope,
@@ -103,10 +105,63 @@ def test_rope_fwd_bwd_gqa_parity(inplace, dtype, atol, rtol):
 
 
 @requires_cuda_triton
+@pytest.mark.parametrize("has_bias", [True, False])
+@pytest.mark.parametrize("dtype,atol,rtol", [(torch.float32, 1e-5, 1e-4), (torch.bfloat16, 2e-2, 2e-2)])
+def test_layernorm_fwd_bwd_parity(has_bias, dtype, atol, rtol):
+    torch.manual_seed(10)
+    shape = (4, 128, 769)  # non-power-of-two tests boundary masking
+    x_ref = torch.randn(shape, device="cuda", dtype=dtype, requires_grad=True)
+    w_ref = torch.randn(shape[-1], device="cuda", dtype=dtype, requires_grad=True)
+    b_ref = torch.randn(shape[-1], device="cuda", dtype=dtype, requires_grad=True) if has_bias else None
+    dy = torch.randn(shape, device="cuda", dtype=dtype)
+
+    y_ref = F.layer_norm(x_ref.float(), (shape[-1],), w_ref.float(), b_ref.float() if has_bias else None, 1e-5).to(dtype)
+    y_ref.backward(dy)
+
+    x_tri = x_ref.detach().clone().requires_grad_(True)
+    w_tri = w_ref.detach().clone().requires_grad_(True)
+    b_tri = b_ref.detach().clone().requires_grad_(True) if has_bias else None
+    y_tri = fast_layernorm(x_tri, w_tri, b_tri, eps=1e-5, use_triton=True)
+    y_tri.backward(dy)
+
+    torch.testing.assert_close(y_tri, y_ref, atol=atol, rtol=rtol)
+    torch.testing.assert_close(x_tri.grad, x_ref.grad, atol=atol, rtol=rtol)
+    g_atol = atol if dtype == torch.float32 else 0.15
+    g_rtol = rtol if dtype == torch.float32 else 0.05
+    torch.testing.assert_close(w_tri.grad, w_ref.grad, atol=g_atol, rtol=g_rtol)
+    if has_bias:
+        torch.testing.assert_close(b_tri.grad, b_ref.grad, atol=g_atol, rtol=g_rtol)
+
+
+@requires_cuda_triton
+@pytest.mark.parametrize("mode", ["fused_recompute", "fused_cache"])
+@pytest.mark.parametrize("dtype,atol,rtol", [(torch.float32, 1e-5, 1e-4), (torch.bfloat16, 2e-2, 2e-2)])
+def test_geglu_fwd_bwd_parity(mode, dtype, atol, rtol):
+    torch.manual_seed(11)
+    shape = (4, 128, 1024)
+    g_ref = torch.randn(shape, device="cuda", dtype=dtype, requires_grad=True)
+    u_ref = torch.randn(shape, device="cuda", dtype=dtype, requires_grad=True)
+    dy = torch.randn(shape, device="cuda", dtype=dtype)
+
+    y_ref = F.gelu(g_ref.float(), approximate="tanh").to(dtype) * u_ref
+    y_ref.backward(dy)
+
+    g_tri = g_ref.detach().clone().requires_grad_(True)
+    u_tri = u_ref.detach().clone().requires_grad_(True)
+    y_tri = fast_geglu(g_tri, u_tri, mode=mode, use_triton=True)
+    y_tri.backward(dy)
+
+    torch.testing.assert_close(y_tri, y_ref, atol=atol, rtol=rtol)
+    torch.testing.assert_close(g_tri.grad, g_ref.grad, atol=atol, rtol=rtol)
+    torch.testing.assert_close(u_tri.grad, u_ref.grad, atol=atol, rtol=rtol)
+
+
+@requires_cuda_triton
 @pytest.mark.parametrize("inplace", [False, True])
 @pytest.mark.parametrize("softcap", [0.0, 30.0])
+@pytest.mark.parametrize("label_smoothing", [0.0, 0.1])
 @pytest.mark.parametrize("dtype,atol,rtol", [(torch.float32, 1e-5, 1e-4), (torch.bfloat16, 2e-2, 2e-2)])
-def test_cross_entropy_fwd_bwd_parity(inplace, softcap, dtype, atol, rtol):
+def test_cross_entropy_fwd_bwd_parity(inplace, softcap, label_smoothing, dtype, atol, rtol):
     torch.manual_seed(3)
     B, T, V = 2, 64, 5003  # prime vocab size tests boundary masking!
     logits_base = torch.randn((B, T, V), device="cuda", dtype=dtype)
@@ -114,11 +169,11 @@ def test_cross_entropy_fwd_bwd_parity(inplace, softcap, dtype, atol, rtol):
     targets[:, :20] = -100  # completion-only masking
 
     l_ref = logits_base.clone().requires_grad_(True)
-    loss_ref = fast_cross_entropy(l_ref, targets, ignore_index=-100, softcap=softcap, use_triton=False)
+    loss_ref = fast_cross_entropy(l_ref, targets, ignore_index=-100, softcap=softcap, label_smoothing=label_smoothing, use_triton=False)
     loss_ref.backward()
 
     l_tri = logits_base.clone().requires_grad_(True)
-    loss_tri = fast_cross_entropy(l_tri, targets, ignore_index=-100, softcap=softcap, inplace=inplace, use_triton=True)
+    loss_tri = fast_cross_entropy(l_tri, targets, ignore_index=-100, softcap=softcap, label_smoothing=label_smoothing, inplace=inplace, use_triton=True)
     loss_tri.backward()
 
     torch.testing.assert_close(loss_tri, loss_ref, atol=atol, rtol=rtol)
@@ -128,7 +183,8 @@ def test_cross_entropy_fwd_bwd_parity(inplace, softcap, dtype, atol, rtol):
 @requires_cuda_triton
 @pytest.mark.parametrize("recompute_logits", [True, False])
 @pytest.mark.parametrize("softcap", [0.0, 30.0])
-def test_linear_cross_entropy_chunked_parity(recompute_logits, softcap):
+@pytest.mark.parametrize("label_smoothing", [0.0, 0.1])
+def test_linear_cross_entropy_chunked_parity(recompute_logits, softcap, label_smoothing):
     torch.manual_seed(4)
     B, T, D, V = 2, 128, 256, 4099
     h_base = torch.randn((B, T, D), device="cuda", dtype=torch.float32) * 0.2
@@ -139,14 +195,14 @@ def test_linear_cross_entropy_chunked_parity(recompute_logits, softcap):
     h_ref = h_base.clone().requires_grad_(True)
     w_ref = w_base.clone().requires_grad_(True)
     logits_ref = h_ref @ w_ref.t()
-    loss_ref = fast_cross_entropy(logits_ref, targets, ignore_index=-100, softcap=softcap, use_triton=False)
+    loss_ref = fast_cross_entropy(logits_ref, targets, ignore_index=-100, softcap=softcap, label_smoothing=label_smoothing, use_triton=False)
     loss_ref.backward()
 
     h_tri = h_base.clone().requires_grad_(True)
     w_tri = w_base.clone().requires_grad_(True)
     loss_tri = fast_linear_cross_entropy(
         h_tri, w_tri, targets, ignore_index=-100, chunk_size=64, softcap=softcap,
-        recompute_logits=recompute_logits, use_triton=True,
+        label_smoothing=label_smoothing, recompute_logits=recompute_logits, use_triton=True,
     )
     loss_tri.backward()
 

@@ -117,10 +117,7 @@ class _FusedRoPEFn(torch.autograd.Function):
         k_c = k.contiguous()
         cos_c, sin_c = _normalize_cos_sin(cos, sin, D)
 
-        if inplace and not q.requires_grad and not k.requires_grad:
-            oq, ok = q_c, k_c
-        elif inplace:
-            # Save only cos/sin for backward; rotate forward buffer in-place
+        if inplace:
             oq, ok = q_c, k_c
         else:
             oq = torch.empty_like(q_c)

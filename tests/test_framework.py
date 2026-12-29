@@ -57,16 +57,75 @@ def test_completion_collator_and_sequence_packer():
     assert packed[0]["input_ids"] == [1, 2, 3, 4, 5, 6, 7]
     # First label token of second concatenated example must be masked!
     assert packed[0]["labels"] == [-100, -100, 3, 4, -100, 6, 7]
+    # Document IDs and reset RoPE position IDs must separate packed documents
+    assert packed[0]["doc_ids"] == [0, 0, 0, 0, 1, 1, 1]
+    assert packed[0]["position_ids"] == [0, 1, 2, 3, 0, 1, 2]
     eff = SequencePacker.packing_efficiency(exs, packed, max_seq_len=8)
     assert 0.65 < eff <= 1.0
 
     # pad_token_id == eos_token_id (4) keeps real token 4 unmasked in labels
     col = CompletionOnlyCollator(pad_token_id=4, pad_to_multiple_of=8)
-    batch = col([exs[0]])
+    batch = col([packed[0]])
     assert batch["input_ids"].shape == (1, 8)
     assert batch["labels"][0, 3].item() == 4
-    assert batch["labels"][0, 4].item() == -100
-    assert batch["attention_mask"][0].tolist() == [1, 1, 1, 1, 0, 0, 0, 0]
+    assert batch["labels"][0, 7].item() == -100
+    assert batch["doc_ids"][0].tolist() == [0, 0, 0, 0, 1, 1, 1, -1]
+    assert batch["attention_mask"][0].tolist() == [1, 1, 1, 1, 1, 1, 1, 0]
+
+
+def test_packed_attention_zero_cross_document_leakage():
+    """Mutating document 0 tokens MUST NOT change document 1 logits."""
+    torch.manual_seed(7)
+    mcfg = CustomLMConfig(
+        vocab_size=128,
+        hidden_size=64,
+        intermediate_size=128,
+        num_layers=2,
+        num_heads=4,
+        num_kv_heads=2,
+        max_seq_len=32,
+    )
+    model = CustomDecoderLM(mcfg).eval()
+    ids_a = torch.tensor([[10, 11, 12, 13, 20, 21, 22, 23]], dtype=torch.long)
+    ids_b = torch.tensor([[99, 88, 77, 66, 20, 21, 22, 23]], dtype=torch.long)  # doc 0 completely changed
+    doc_ids = torch.tensor([[0, 0, 0, 0, 1, 1, 1, 1]], dtype=torch.long)
+    pos_ids = torch.tensor([[0, 1, 2, 3, 0, 1, 2, 3]], dtype=torch.long)
+
+    with torch.no_grad():
+        out_a = model(ids_a, doc_ids=doc_ids, position_ids=pos_ids)
+        out_b = model(ids_b, doc_ids=doc_ids, position_ids=pos_ids)
+        # Doc 1 outputs must be strictly identical
+        torch.testing.assert_close(out_a[:, 4:, :], out_b[:, 4:, :], atol=1e-6, rtol=1e-6)
+        # Doc 0 outputs must differ
+        assert not torch.allclose(out_a[:, :4, :], out_b[:, :4, :])
+
+
+def test_patch_model_detects_layernorm_and_geglu():
+    class _GeGLUMLP(torch.nn.Module):
+        def __init__(self, d=32, i=64):
+            super().__init__()
+            self.gate_proj = torch.nn.Linear(d, i, bias=False)
+            self.up_proj = torch.nn.Linear(d, i, bias=False)
+            self.down_proj = torch.nn.Linear(i, d, bias=False)
+
+        def forward(self, x):
+            return self.down_proj(torch.nn.functional.gelu(self.gate_proj(x), approximate="tanh") * self.up_proj(x))
+
+    class _Toy(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.ln = torch.nn.LayerNorm(32)
+            self.mlp = _GeGLUMLP(32, 64)
+
+        def forward(self, x):
+            return self.mlp(self.ln(x))
+
+    toy = _Toy()
+    cfg = get_profile("balanced", use_triton=False, lora_r=4, lora_alpha=8)
+    _, rep = patch_model(toy, cfg)
+    assert rep.layernorm_patched == 1
+    assert rep.geglu_patched == 1
+    assert rep.lora_patched == 3
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

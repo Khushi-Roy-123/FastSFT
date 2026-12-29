@@ -23,13 +23,16 @@ Returns the fastest preset whose estimated peak fits within 90% of `vram_budget_
 ## Low-Level Kernels (`fastsft.kernels`)
 
 - `fast_rmsnorm(x, weight, eps=1e-6, use_triton=True) -> Tensor`
+- `fast_layernorm(x, weight, bias=None, eps=1e-5, use_triton=True) -> Tensor`
 - `fast_swiglu(gate, up, mode="fused_recompute", use_triton=True) -> Tensor`
+  - `mode`: `"fused_recompute" | "fused_cache" | "eager"`
+- `fast_geglu(gate, up, mode="fused_recompute", use_triton=True) -> Tensor`
   - `mode`: `"fused_recompute" | "fused_cache" | "eager"`
 - `fast_rope(q, k, cos, sin, inplace=False, use_triton=True) -> tuple[Tensor, Tensor]`
   - Expects `q, k` of shape `(B, H, S, D)`. Supports GQA (`H_k != H_q`).
-- `fast_cross_entropy(logits, targets, ignore_index=-100, softcap=0.0, inplace=False, use_triton=True) -> Tensor`
+- `fast_cross_entropy(logits, targets, ignore_index=-100, softcap=0.0, label_smoothing=0.0, inplace=False, use_triton=True) -> Tensor`
   - Set `inplace=True` to overwrite `logits` with `dlogits` directly in backward (2x less VRAM vs out-of-place and Unsloth).
-- `fast_linear_cross_entropy(hidden, weight, targets, ignore_index=-100, chunk_size=1024, softcap=0.0, recompute_logits=True, use_triton=True) -> Tensor`
+- `fast_linear_cross_entropy(hidden, weight, targets, ignore_index=-100, chunk_size=1024, softcap=0.0, label_smoothing=0.0, recompute_logits=True, use_triton=True) -> Tensor`
 - `FusedLoRALinear(base_layer, r=16, alpha=32, dropout=0.0, fused=True)`
   - `.merge_to_linear() -> nn.Linear`
 
@@ -46,9 +49,10 @@ Returns the fastest preset whose estimated peak fits within 90% of `vram_budget_
 
 ## Data & Training (`fastsft.data`, `fastsft.trainer`)
 
+- `build_packed_causal_mask(doc_ids, dtype=None) -> Tensor`
 - `CompletionOnlyCollator(pad_token_id, ignore_index=-100, pad_to_multiple_of=8)`
 - `SequencePacker(max_seq_len, pad_token_id, ignore_index=-100)`
-  - `.pack(examples) -> list[dict[str, list[int]]]`
+  - `.pack(examples) -> list[dict[str, list[int]]]` (emits `input_ids`, `labels`, `doc_ids`, and reset `position_ids`)
   - `.packing_efficiency(raw_examples, packed_examples, max_seq_len) -> float`
 - `TrainConfig(max_steps, grad_accum_steps, learning_rate, min_lr_ratio, warmup_steps, weight_decay, max_grad_norm, log_every, output_dir, save_adapter_only, seed)`
 - `SFTTrainer(model, tradeoff, train_cfg, spec=None, patch=True, optimizer=None)`

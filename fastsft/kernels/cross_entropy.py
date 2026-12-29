@@ -1,14 +1,12 @@
 """Fused Triton Online-Softmax Cross-Entropy and Chunked Linear+Cross-Entropy.
 
-Optimizations modeled for peak HBM bandwidth (close to Unsloth / Liger):
-    1. Separate forward & backward kernels so forward NEVER allocates a (M, V)
-       dlogits buffer (1 HBM read in fwd, 1 read + 1 in-place write in bwd).
-    2. Large vocabulary tile sizes (up to BLOCK_V=32768) minimize online-LSE
-       loop iterations and maximize coalesced HBM throughput.
-    3. Zero host-device sync: ``valid_count`` stays on GPU and is loaded via a
-       scalar device pointer inside Triton.
-    4. ``fast_linear_cross_entropy`` chunks along the token axis so the full
-       ``(B * T, V)`` logits tensor is NEVER allocated in GPU memory.
+Features:
+    - Separate forward & backward kernels (no extra (M, V) dlogits buffer in fwd)
+    - Optional ``inplace=True`` backward (overwrites logits with dlogits, 2x less VRAM)
+    - Optional Gemma-style ``softcap`` (s * tanh(x / s)) with exact derivative
+    - Optional ``label_smoothing`` in [0, 1) with exact online sum & gradient
+    - Zero host-device sync in standalone ``fast_cross_entropy``
+    - ``fast_linear_cross_entropy`` chunks along tokens so full logits never exist
 """
 
 from __future__ import annotations
@@ -32,7 +30,9 @@ if HAS_TRITON:
         V,
         ignore_index,
         softcap,
+        label_smoothing,
         HAS_SOFTCAP: tl.constexpr,
+        HAS_SMOOTHING: tl.constexpr,
         SINGLE_TILE: tl.constexpr,
         BLOCK_V: tl.constexpr,
     ):
@@ -46,6 +46,7 @@ if HAS_TRITON:
             return
 
         row_ptr = LOGITS_ptr + row * stride_l
+        x_sum = 0.0
 
         if SINGLE_TILE:
             cols = tl.arange(0, BLOCK_V)
@@ -56,6 +57,8 @@ if HAS_TRITON:
             m_i = tl.max(x, axis=0)
             l_i = tl.sum(tl.exp(x - m_i), axis=0)
             lse = m_i + tl.log(l_i)
+            if HAS_SMOOTHING:
+                x_sum = tl.sum(tl.where(mask, x, 0.0), axis=0)
         else:
             m_i = -float("inf")
             l_i = 0.0
@@ -69,14 +72,21 @@ if HAS_TRITON:
                 m_new = tl.maximum(m_i, block_max)
                 l_i = l_i * tl.exp(m_i - m_new) + tl.sum(tl.exp(x - m_new), axis=0)
                 m_i = m_new
+                if HAS_SMOOTHING:
+                    x_sum += tl.sum(tl.where(mask, x, 0.0), axis=0)
             lse = m_i + tl.log(l_i)
 
         x_t = tl.load(row_ptr + target).to(tl.float32)
         if HAS_SOFTCAP:
             x_t = softcap * tl.extra.cuda.libdevice.tanh(x_t / softcap)
 
+        if HAS_SMOOTHING:
+            loss = lse - (1.0 - label_smoothing) * x_t - (label_smoothing / V) * x_sum
+        else:
+            loss = lse - x_t
+
         tl.store(LSE_ptr + row, lse)
-        tl.store(LOSS_ptr + row, lse - x_t)
+        tl.store(LOSS_ptr + row, loss)
 
     @triton.jit
     def _ce_bwd_kernel(
@@ -90,11 +100,13 @@ if HAS_TRITON:
         V,
         ignore_index,
         softcap,
+        label_smoothing,
         HAS_SOFTCAP: tl.constexpr,
+        HAS_SMOOTHING: tl.constexpr,
         SINGLE_TILE: tl.constexpr,
         BLOCK_V: tl.constexpr,
     ):
-        """Backward pass: computes grad = scale * (exp(x - lse) - 1_{j == t}) in 1 pass."""
+        """Backward pass: grad = scale * (softmax(x) - (1-a)*1_{j==t} - a/V)."""
         row = tl.program_id(0)
         target = tl.load(TARGETS_ptr + row)
         dx_row = DX_ptr + row * stride_dx
@@ -112,6 +124,8 @@ if HAS_TRITON:
         lse = tl.load(LSE_ptr + row).to(tl.float32)
         scale = tl.load(SCALE_ptr).to(tl.float32)
         l_row = LOGITS_ptr + row * stride_l
+        one_minus_a = 1.0 - label_smoothing
+        smooth_term = label_smoothing / V
 
         if SINGLE_TILE:
             cols = tl.arange(0, BLOCK_V)
@@ -120,10 +134,12 @@ if HAS_TRITON:
             if HAS_SOFTCAP:
                 t = tl.extra.cuda.libdevice.tanh(x / softcap)
                 prob = tl.exp(softcap * t - lse)
-                grad = (prob - tl.where(cols == target, 1.0, 0.0)) * (1.0 - t * t) * scale
+                base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+                grad = base * (1.0 - t * t) * scale
             else:
                 prob = tl.exp(x - lse)
-                grad = (prob - tl.where(cols == target, 1.0, 0.0)) * scale
+                base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+                grad = base * scale
             tl.store(dx_row + cols, grad, mask=mask)
         else:
             for start in range(0, V, BLOCK_V):
@@ -133,10 +149,12 @@ if HAS_TRITON:
                 if HAS_SOFTCAP:
                     t = tl.extra.cuda.libdevice.tanh(x / softcap)
                     prob = tl.exp(softcap * t - lse)
-                    grad = (prob - tl.where(cols == target, 1.0, 0.0)) * (1.0 - t * t) * scale
+                    base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+                    grad = base * (1.0 - t * t) * scale
                 else:
                     prob = tl.exp(x - lse)
-                    grad = (prob - tl.where(cols == target, 1.0, 0.0)) * scale
+                    base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+                    grad = base * scale
                 tl.store(dx_row + cols, grad, mask=mask)
 
     @triton.jit
@@ -149,7 +167,9 @@ if HAS_TRITON:
         V,
         ignore_index,
         softcap,
+        label_smoothing,
         HAS_SOFTCAP: tl.constexpr,
+        HAS_SMOOTHING: tl.constexpr,
         SINGLE_TILE: tl.constexpr,
         BLOCK_V: tl.constexpr,
     ):
@@ -170,6 +190,8 @@ if HAS_TRITON:
             return
 
         scale = tl.load(SCALE_ptr).to(tl.float32)
+        one_minus_a = 1.0 - label_smoothing
+        smooth_term = label_smoothing / V
 
         if SINGLE_TILE:
             cols = tl.arange(0, BLOCK_V)
@@ -183,22 +205,28 @@ if HAS_TRITON:
                 l_i = tl.sum(ex, axis=0)
                 lse = m_i + tl.log(l_i)
                 prob = ex / l_i
-                grad = (prob - tl.where(cols == target, 1.0, 0.0)) * (1.0 - t * t) * scale
+                x_sum = tl.sum(tl.where(mask, x, 0.0), axis=0) if HAS_SMOOTHING else 0.0
+                base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+                grad = base * (1.0 - t * t) * scale
             else:
                 m_i = tl.max(x_raw, axis=0)
                 ex = tl.exp(x_raw - m_i)
                 l_i = tl.sum(ex, axis=0)
                 lse = m_i + tl.log(l_i)
                 prob = ex / l_i
-                grad = (prob - tl.where(cols == target, 1.0, 0.0)) * scale
+                x_sum = tl.sum(tl.where(mask, x_raw, 0.0), axis=0) if HAS_SMOOTHING else 0.0
+                base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+                grad = base * scale
             x_t = tl.load(row_ptr + target).to(tl.float32)
             if HAS_SOFTCAP:
                 x_t = softcap * tl.extra.cuda.libdevice.tanh(x_t / softcap)
-            tl.store(LOSS_ptr + row, lse - x_t)
+            loss = (lse - one_minus_a * x_t - smooth_term * x_sum) if HAS_SMOOTHING else (lse - x_t)
+            tl.store(LOSS_ptr + row, loss)
             tl.store(row_ptr + cols, grad, mask=mask)
         else:
             m_i = -float("inf")
             l_i = 0.0
+            x_sum = 0.0
             for start in range(0, V, BLOCK_V):
                 cols = start + tl.arange(0, BLOCK_V)
                 mask = cols < V
@@ -209,11 +237,14 @@ if HAS_TRITON:
                 m_new = tl.maximum(m_i, block_max)
                 l_i = l_i * tl.exp(m_i - m_new) + tl.sum(tl.exp(x - m_new), axis=0)
                 m_i = m_new
+                if HAS_SMOOTHING:
+                    x_sum += tl.sum(tl.where(mask, x, 0.0), axis=0)
             lse = m_i + tl.log(l_i)
             x_t = tl.load(row_ptr + target).to(tl.float32)
             if HAS_SOFTCAP:
                 x_t = softcap * tl.extra.cuda.libdevice.tanh(x_t / softcap)
-            tl.store(LOSS_ptr + row, lse - x_t)
+            loss = (lse - one_minus_a * x_t - smooth_term * x_sum) if HAS_SMOOTHING else (lse - x_t)
+            tl.store(LOSS_ptr + row, loss)
             for start in range(0, V, BLOCK_V):
                 cols = start + tl.arange(0, BLOCK_V)
                 mask = cols < V
@@ -221,10 +252,12 @@ if HAS_TRITON:
                 if HAS_SOFTCAP:
                     t = tl.extra.cuda.libdevice.tanh(x_raw / softcap)
                     prob = tl.exp(softcap * t - lse)
-                    grad = (prob - tl.where(cols == target, 1.0, 0.0)) * (1.0 - t * t) * scale
+                    base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+                    grad = base * (1.0 - t * t) * scale
                 else:
                     prob = tl.exp(x_raw - lse)
-                    grad = (prob - tl.where(cols == target, 1.0, 0.0)) * scale
+                    base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+                    grad = base * scale
                 tl.store(row_ptr + cols, grad, mask=mask)
 
 
@@ -250,13 +283,13 @@ class _FusedCrossEntropyFn(torch.autograd.Function):
         targets: torch.Tensor,
         ignore_index: int,
         softcap: float,
+        label_smoothing: float,
         inplace: bool,
     ) -> torch.Tensor:
         logits_2d = logits.reshape(-1, logits.shape[-1]).contiguous()
         targets_1d = targets.reshape(-1).to(torch.int64).contiguous()
         M, V = logits_2d.shape
 
-        # Zero GPU-CPU sync: keep denominator as a 0-d GPU tensor
         valid_t = (targets_1d != ignore_index).sum().to(torch.float32)
         inv_valid = torch.where(valid_t > 0, valid_t.reciprocal(), torch.zeros_like(valid_t))
 
@@ -265,53 +298,47 @@ class _FusedCrossEntropyFn(torch.autograd.Function):
         block_v, num_warps, single_tile = _choose_ce_config(V)
 
         _ce_fwd_kernel[(M,)](
-            logits_2d,
-            targets_1d,
-            loss_vec,
-            lse_vec,
-            logits_2d.stride(0),
-            V,
-            ignore_index,
-            float(softcap),
+            logits_2d, targets_1d, loss_vec, lse_vec, logits_2d.stride(0), V,
+            ignore_index, float(softcap), float(label_smoothing),
             HAS_SOFTCAP=softcap > 0.0,
+            HAS_SMOOTHING=label_smoothing > 0.0,
             SINGLE_TILE=single_tile,
             BLOCK_V=block_v,
             num_warps=num_warps,
         )
 
         ctx.save_for_backward(logits_2d, targets_1d, lse_vec, inv_valid)
-        ctx.meta = (V, ignore_index, float(softcap), block_v, num_warps, single_tile, logits.shape, inplace)
+        ctx.meta = (V, ignore_index, float(softcap), float(label_smoothing), block_v, num_warps, single_tile, logits.shape, inplace)
         return loss_vec.sum() * inv_valid
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
         logits_2d, targets_1d, lse_vec, inv_valid = ctx.saved_tensors
-        V, ignore_index, softcap, block_v, num_warps, single_tile, orig_shape, inplace = ctx.meta
+        V, ignore_index, softcap, label_smoothing, block_v, num_warps, single_tile, orig_shape, inplace = ctx.meta
         M = logits_2d.shape[0]
         scale = inv_valid * grad_output.to(torch.float32)
-        # inplace=True overwrites logits_2d directly, saving a full (M, V) allocation + write
         dlogits = logits_2d if inplace else torch.empty_like(logits_2d)
 
         _ce_bwd_kernel[(M,)](
-            logits_2d,
-            targets_1d,
-            lse_vec,
-            scale,
-            dlogits,
-            logits_2d.stride(0),
-            dlogits.stride(0),
-            V,
-            ignore_index,
-            softcap,
+            logits_2d, targets_1d, lse_vec, scale, dlogits,
+            logits_2d.stride(0), dlogits.stride(0), V,
+            ignore_index, softcap, label_smoothing,
             HAS_SOFTCAP=softcap > 0.0,
+            HAS_SMOOTHING=label_smoothing > 0.0,
             SINGLE_TILE=single_tile,
             BLOCK_V=block_v,
             num_warps=num_warps,
         )
-        return dlogits.view(orig_shape), None, None, None, None
+        return dlogits.view(orig_shape), None, None, None, None, None
 
 
-def _ce_eager(logits: torch.Tensor, targets: torch.Tensor, ignore_index: int, softcap: float) -> torch.Tensor:
+def _ce_eager(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    ignore_index: int,
+    softcap: float,
+    label_smoothing: float,
+) -> torch.Tensor:
     l2d = logits.reshape(-1, logits.shape[-1]).float()
     t1d = targets.reshape(-1).long()
     if softcap > 0.0:
@@ -319,7 +346,7 @@ def _ce_eager(logits: torch.Tensor, targets: torch.Tensor, ignore_index: int, so
     valid = (t1d != ignore_index).sum()
     if valid.item() == 0:
         return l2d.sum() * 0.0
-    return F.cross_entropy(l2d, t1d, ignore_index=ignore_index, reduction="mean")
+    return F.cross_entropy(l2d, t1d, ignore_index=ignore_index, label_smoothing=label_smoothing, reduction="mean")
 
 
 def fast_cross_entropy(
@@ -327,19 +354,21 @@ def fast_cross_entropy(
     targets: torch.Tensor,
     ignore_index: int = -100,
     softcap: float = 0.0,
+    label_smoothing: float = 0.0,
     inplace: bool = False,
     use_triton: bool = True,
 ) -> torch.Tensor:
-    """Fused online-softmax cross-entropy with optional logit softcapping.
+    """Fused online-softmax cross-entropy with optional softcap and label smoothing.
 
     When ``inplace=True``, the backward kernel overwrites ``logits`` with its
     gradient directly, eliminating the extra ``(B*T, V)`` allocation and
-    matching Unsloth-class HBM traffic. Only enable when ``logits`` is not
-    reused after ``loss.backward()``.
+    matching Unsloth-class HBM traffic.
     """
+    if not (0.0 <= label_smoothing < 1.0):
+        raise ValueError(f"label_smoothing must be in [0, 1), got {label_smoothing}")
     if can_use_triton(logits, enabled=use_triton):
-        return _FusedCrossEntropyFn.apply(logits, targets, ignore_index, float(softcap), inplace)
-    return _ce_eager(logits, targets, ignore_index, float(softcap))
+        return _FusedCrossEntropyFn.apply(logits, targets, ignore_index, float(softcap), float(label_smoothing), inplace)
+    return _ce_eager(logits, targets, ignore_index, float(softcap), float(label_smoothing))
 
 
 class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
@@ -354,12 +383,13 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
         ignore_index: int,
         chunk_size: int,
         softcap: float,
+        label_smoothing: float,
         recompute_logits: bool,
         use_triton: bool,
     ) -> torch.Tensor:
         h_2d = hidden.reshape(-1, hidden.shape[-1]).contiguous()
         t_1d = targets.reshape(-1).to(torch.int64).contiguous()
-        N, D = h_2d.shape
+        N, _ = h_2d.shape
         V = weight.shape[0]
 
         valid_t = (t_1d != ignore_index).sum().to(torch.float32)
@@ -396,8 +426,10 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
                 if eager_bwd:
                     _ce_fwd_bwd_inplace_kernel[(m_c,)](
                         logits_c, t_c, loss_vec, inv_valid,
-                        logits_c.stride(0), V, ignore_index, float(softcap),
-                        HAS_SOFTCAP=softcap > 0.0, SINGLE_TILE=single_tile,
+                        logits_c.stride(0), V, ignore_index, float(softcap), float(label_smoothing),
+                        HAS_SOFTCAP=softcap > 0.0,
+                        HAS_SMOOTHING=label_smoothing > 0.0,
+                        SINGLE_TILE=single_tile,
                         BLOCK_V=block_v, num_warps=num_warps,
                     )
                     total_loss += loss_vec.sum()
@@ -409,8 +441,10 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
                     lse_vec = torch.empty((m_c,), device=h_2d.device, dtype=torch.float32)
                     _ce_fwd_kernel[(m_c,)](
                         logits_c, t_c, loss_vec, lse_vec,
-                        logits_c.stride(0), V, ignore_index, float(softcap),
-                        HAS_SOFTCAP=softcap > 0.0, SINGLE_TILE=single_tile,
+                        logits_c.stride(0), V, ignore_index, float(softcap), float(label_smoothing),
+                        HAS_SOFTCAP=softcap > 0.0,
+                        HAS_SMOOTHING=label_smoothing > 0.0,
+                        SINGLE_TILE=single_tile,
                         BLOCK_V=block_v, num_warps=num_warps,
                     )
                     total_loss += loss_vec.sum()
@@ -418,12 +452,14 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
                 l_f = logits_c.float()
                 if softcap > 0.0:
                     l_f = softcap * torch.tanh(l_f / softcap)
-                loss_c = F.cross_entropy(l_f, t_c, ignore_index=ignore_index, reduction="sum")
+                loss_c = F.cross_entropy(l_f, t_c, ignore_index=ignore_index, label_smoothing=label_smoothing, reduction="sum")
                 total_loss += loss_c.detach()
                 if eager_bwd:
                     probs = F.softmax(l_f, dim=-1)
                     valid_m = t_c != ignore_index
-                    probs[valid_m, t_c[valid_m]] -= 1.0
+                    probs[valid_m, t_c[valid_m]] -= (1.0 - label_smoothing)
+                    if label_smoothing > 0.0:
+                        probs[valid_m] -= label_smoothing / V
                     probs[~valid_m] = 0.0
                     if softcap > 0.0:
                         th = torch.tanh(logits_c.float() / softcap)
@@ -438,7 +474,7 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
         ctx.eager_bwd = eager_bwd
         ctx.hidden_shape = hidden.shape
         ctx.weight_dtype = weight.dtype
-        ctx.meta = (ignore_index, chunk_size, float(softcap), inv_valid, block_v, num_warps, single_tile, use_triton_now)
+        ctx.meta = (ignore_index, chunk_size, float(softcap), float(label_smoothing), inv_valid, block_v, num_warps, single_tile, use_triton_now)
         if eager_bwd:
             ctx.save_for_backward(
                 dh if dh is not None else torch.empty(0, device=h_2d.device),
@@ -453,16 +489,16 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
         if ctx.empty:
-            return None, None, None, None, None, None, None, None
+            return None, None, None, None, None, None, None, None, None
 
         if ctx.eager_bwd:
             dh_s, dw_s = ctx.saved_tensors
             dh = (dh_s * grad_output).view(ctx.hidden_shape) if ctx.has_dh else None
             dw = (dw_s * grad_output).to(ctx.weight_dtype) if ctx.has_dw else None
-            return dh, dw, None, None, None, None, None, None
+            return dh, dw, None, None, None, None, None, None, None
 
         h_2d, weight, t_1d = ctx.saved_tensors
-        ignore_index, chunk_size, softcap, inv_valid, block_v, num_warps, single_tile, use_triton_now = ctx.meta
+        ignore_index, chunk_size, softcap, label_smoothing, inv_valid, block_v, num_warps, single_tile, use_triton_now = ctx.meta
         N = h_2d.shape[0]
         V = weight.shape[0]
         scale = inv_valid * grad_output.to(torch.float32)
@@ -487,8 +523,10 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
                 dummy_loss = torch.empty((m_c,), device=h_2d.device, dtype=torch.float32)
                 _ce_fwd_bwd_inplace_kernel[(m_c,)](
                     logits_c, t_c, dummy_loss, scale,
-                    logits_c.stride(0), V, ignore_index, softcap,
-                    HAS_SOFTCAP=softcap > 0.0, SINGLE_TILE=single_tile,
+                    logits_c.stride(0), V, ignore_index, softcap, label_smoothing,
+                    HAS_SOFTCAP=softcap > 0.0,
+                    HAS_SMOOTHING=label_smoothing > 0.0,
+                    SINGLE_TILE=single_tile,
                     BLOCK_V=block_v, num_warps=num_warps,
                 )
                 dlogits_c = logits_c
@@ -498,7 +536,9 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
                     l_f = softcap * torch.tanh(l_f / softcap)
                 probs = F.softmax(l_f, dim=-1)
                 valid_m = t_c != ignore_index
-                probs[valid_m, t_c[valid_m]] -= 1.0
+                probs[valid_m, t_c[valid_m]] -= (1.0 - label_smoothing)
+                if label_smoothing > 0.0:
+                    probs[valid_m] -= label_smoothing / V
                 probs[~valid_m] = 0.0
                 if softcap > 0.0:
                     th = torch.tanh(logits_c.float() / softcap)
@@ -513,7 +553,7 @@ class _ChunkedLinearCrossEntropyFn(torch.autograd.Function):
         return (
             dh.view(ctx.hidden_shape) if dh is not None else None,
             dw.to(ctx.weight_dtype) if dw is not None else None,
-            None, None, None, None, None, None,
+            None, None, None, None, None, None, None,
         )
 
 
@@ -524,10 +564,13 @@ def fast_linear_cross_entropy(
     ignore_index: int = -100,
     chunk_size: int = 1024,
     softcap: float = 0.0,
+    label_smoothing: float = 0.0,
     recompute_logits: bool = True,
     use_triton: bool = True,
 ) -> torch.Tensor:
     """Compute ``cross_entropy(hidden @ weight.T, targets)`` without full logits allocation."""
+    if not (0.0 <= label_smoothing < 1.0):
+        raise ValueError(f"label_smoothing must be in [0, 1), got {label_smoothing}")
     return _ChunkedLinearCrossEntropyFn.apply(
         hidden,
         weight,
@@ -535,6 +578,7 @@ def fast_linear_cross_entropy(
         ignore_index,
         chunk_size,
         float(softcap),
+        float(label_smoothing),
         recompute_logits,
         use_triton,
     )
