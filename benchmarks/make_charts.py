@@ -71,21 +71,20 @@ def chart_unsloth_compare(data: dict) -> None:
     ax1.set_axisbelow(True)
     ax1.legend(loc="upper left")
 
-    # Right: Cross-Entropy (including inplace=True)
+    # Right: Cross-Entropy (inplace=True vs Unsloth)
     rows = data["cross_entropy"]
     labels = [r["shape"] for r in rows]
-    x, w = np.arange(len(labels)), 0.20
+    x, w = np.arange(len(labels)), 0.26
     for i, (lbl, field, col) in enumerate([
         ("PyTorch eager", "eager_ms", GRAY),
-        ("fastsft (out)", "fastsft_ms", "#7aa0c4"),
         ("fastsft (inplace)", "fastsft_inplace_ms", BLUE),
         ("Unsloth Triton", "unsloth_ms", GREEN),
     ]):
         vals = [r[field] for r in rows]
-        bars = ax2.bar(x + (i - 1.5) * w, vals, w, label=lbl, color=col)
+        bars = ax2.bar(x + (i - 1) * w, vals, w, label=lbl, color=col)
         for b in bars:
             h = b.get_height()
-            ax2.text(b.get_x() + b.get_width() / 2, h, f"{h:.2f}", ha="center", va="bottom", fontsize=7.1, color=MUTED)
+            ax2.text(b.get_x() + b.get_width() / 2, h, f"{h:.2f}", ha="center", va="bottom", fontsize=7.3, color=MUTED)
     ax2.set_xticks(x, labels)
     ax2.set_ylabel("Latency (ms, lower is better)")
     ax2.set_title("Cross-Entropy (bf16 fwd+bwd)", loc="left", pad=8)

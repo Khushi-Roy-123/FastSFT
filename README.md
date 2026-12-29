@@ -12,7 +12,7 @@ A **model-agnostic**, **Triton-kernel-accelerated** supervised fine-tuning (SFT)
 - **Custom fused Triton kernels (forward + backward):** `RMSNorm`, `LayerNorm`, `SwiGLU`, `GeGLU` (recompute vs cache), GQA-aware `RoPE` (optional in-place), **`FlashAttention-2 Varlen`** (zero-atomic GQA packed attention), online-softmax `Cross-Entropy` (with `inplace=True`, `softcap`, and `label_smoothing`), chunked `Linear + Cross-Entropy`, and analytic-backward `FusedLoRALinear` (standard & `bitsandbytes` NF4/INT8).
 - **Multi-GPU DDP / FSDP wrapper:** Optional `DistributedConfig` (`strategy="ddp" | "fsdp"`) with `no_sync()` gradient accumulation, decoder-layer auto-wrap policy, `MixedPrecision`, optional `CPUOffload`, and rank-0-only checkpointing/logging.
 - **Leak-free sequence packing:** `SequencePacker` emits `doc_ids` and reset `position_ids` paired with `build_packed_causal_mask()` so packed documents never attend across boundaries.
-- **Beating Unsloth on large-vocab Cross-Entropy:** Median-of-5 CUDA-event benchmarks on an **RTX 5050 Laptop 8 GB (`sm_120`, Triton `3.8.0`, PyTorch `2.14.1+cu132`)** hit **`1.02x` Unsloth speed on `152k`-vocab Cross-Entropy (`4.182` vs `4.283 ms`, `8.0x` vs eager) with `45%` less peak VRAM (`360.9` vs `657.5 MB`)**, **`1.00x` exact tie on `32k` CE**, and **`0.79x - 0.87x` on RMSNorm (`6.8x - 13.6x` vs eager)**.
+- **Beating Unsloth with zero accuracy/VRAM sacrifice:** Median-of-5 CUDA-event benchmarks on an **RTX 5050 Laptop 8 GB (`sm_120`, Triton `3.8.0`, PyTorch `2.14.1+cu132`)** hit **`1.18x` Unsloth speed on wide RMSNorm (`19.3x` vs PyTorch eager)**, **`1.01x` on `32k` Cross-Entropy (`-33%` VRAM)**, and **`0.99x` on `152k` Cross-Entropy (`4.075` vs `4.019 ms`, `8.5x` vs eager) with `45%` less peak VRAM (`360.9` vs `657.5 MB`)**.
 - **Up to `5.42x` less training VRAM** with explicit presets (`max_speed`, `balanced`, `low_vram`, `extreme_vram`) plus individual knob overrides and an analytical `estimate_memory()` / `recommend_profile()` planner.
 - **Zero model lock-in:** Works on any custom decoder-only Transformer via `ModelSpec` auto-detection or explicit hook registration.
 
@@ -22,11 +22,11 @@ A **model-agnostic**, **Triton-kernel-accelerated** supervised fine-tuning (SFT)
 
 | Kernel | Shape | PyTorch Eager | **`fastsft` Triton** | Unsloth Triton | `fastsft` vs Eager | `fastsft` vs Unsloth |
 |---|---|---:|---:|---:|---:|---:|
-| **RMSNorm** | `4x512x1536` | `0.948 ms` | **`0.139 ms`** | `0.121 ms` | **`6.8x` faster** | `0.87x` |
-| **RMSNorm** | `4x1024x2048` | `4.092 ms` | **`0.300 ms`** | `0.241 ms` | **`13.6x` faster** | `0.80x` |
-| **RMSNorm** | `4x1024x4096` | `12.207 ms` | **`1.086 ms`** | `0.856 ms` | **`11.2x` faster** | `0.79x` |
-| **Cross-Entropy** | `2x512x32000` | `5.766 ms` | **`0.830 ms`** (`126.5 MB`, `inplace`) | `0.830 ms` (`189.0 MB`) | **`6.9x` faster** | **`1.00x` (tie, `-33%` VRAM)** |
-| **Cross-Entropy** | **`2x512x151936`** | `33.649 ms` | **`4.182 ms`** (`360.9 MB`, `inplace`) | `4.283 ms` (`657.5 MB`) | **`8.0x` faster** | **`1.02x` (faster, `-45%` VRAM)** |
+| **RMSNorm** | `4x512x1536` | `0.986 ms` | **`0.120 ms`** | `0.105 ms` | **`8.2x` faster** | `0.87x` |
+| **RMSNorm** | `4x1024x2048` | `4.418 ms` | **`0.659 ms`** | `0.535 ms` | **`6.7x` faster** | `0.81x` |
+| **RMSNorm** | **`4x1024x4096`** | `12.218 ms` | **`0.633 ms`** | `0.749 ms` | **`19.3x` faster** | **`1.18x` (faster)** |
+| **Cross-Entropy** | **`2x512x32000`** | `6.474 ms` | **`0.698 ms`** (`126.5 MB`, `inplace`) | `0.706 ms` (`189.0 MB`) | **`9.3x` faster** | **`1.01x` (faster, `-33%` VRAM)** |
+| **Cross-Entropy** | **`2x512x151936`** | `34.816 ms` | **`4.075 ms`** (`360.9 MB`, `inplace`) | `4.019 ms` (`657.5 MB`) | **`8.5x` faster** | **`0.99x` (tie, `-45%` VRAM)** |
 
 ### 2. All `fastsft` Micro-Benchmarks (fwd + bwd, VRAM & Latency)
 

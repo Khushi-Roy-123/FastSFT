@@ -191,20 +191,28 @@ def _rmsnorm_eager(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.T
     return (xf * rstd).to(orig_dtype) * weight
 
 
-def _choose_block(n: int, m: int = 0) -> tuple[int, int, int]:
-    """Return (BLOCK_N, num_warps, rows_per_prog) tuned for fwd+bwd on sm_120."""
+def _choose_fwd_config(n: int, m: int = 0) -> tuple[int, int, int]:
+    """Return (BLOCK_N, fwd_num_warps, rows_per_prog) swept on sm_120."""
     block = triton.next_power_of_2(n)
-    if block <= 1024:
-        return block, 2, 1
-    if n <= 1536:
+    if block <= 1024 or n <= 1536:
         return block, 2, 1
     if block <= 2048:
-        return block, 4, (4 if m >= 512 else 1)
+        return block, 4, (8 if m >= 2048 else 1)
     if block <= 4096:
-        return block, 8, 1
+        return block, 16, (2 if m >= 1024 else 1)
     if block <= 16384:
         return block, 16, 1
     return block, 32, 1
+
+
+def _choose_bwd_config(n: int, m: int, sms: int) -> tuple[int, int]:
+    """Return (bwd_num_warps, num_progs) swept independently from forward on sm_120."""
+    block = triton.next_power_of_2(n)
+    if block <= 2048:
+        return 4, min(m, max(sms * 4, 64), 128)
+    if block <= 4096:
+        return 4, min(m, max(sms * 2, 32), 64)
+    return 8, min(m, max(sms * 2, 32), 64)
 
 
 class _FusedRMSNormFn(torch.autograd.Function):
@@ -217,7 +225,7 @@ class _FusedRMSNormFn(torch.autograd.Function):
         y = torch.empty_like(x_2d)
         rstd = torch.empty((M,), device=x.device, dtype=torch.float32)
 
-        block_n, num_warps, rows_per_prog = _choose_block(N, M)
+        block_n, fwd_warps, rows_per_prog = _choose_fwd_config(N, M)
         grid = (triton.cdiv(M, rows_per_prog),)
         _rmsnorm_fwd_kernel[grid](
             x_2d,
@@ -231,12 +239,11 @@ class _FusedRMSNormFn(torch.autograd.Function):
             eps=eps,
             ROWS_PER_PROG=rows_per_prog,
             BLOCK_N=block_n,
-            num_warps=num_warps,
+            num_warps=fwd_warps,
         )
 
         ctx.save_for_backward(x_2d, w, rstd)
         ctx.block_n = block_n
-        ctx.num_warps = num_warps
         ctx.orig_shape = orig_shape
         return y.view(orig_shape)
 
@@ -248,7 +255,7 @@ class _FusedRMSNormFn(torch.autograd.Function):
         dx = torch.empty_like(x_2d)
 
         sms = torch.cuda.get_device_properties(x_2d.device).multi_processor_count
-        num_progs = min(M, max(sms * 2, 32), 128)
+        bwd_warps, num_progs = _choose_bwd_config(N, M, sms)
         dw_part = torch.empty((num_progs, N), device=x_2d.device, dtype=torch.float32)
 
         _rmsnorm_bwd_kernel[(num_progs,)](
@@ -265,7 +272,7 @@ class _FusedRMSNormFn(torch.autograd.Function):
             stride_dw=dw_part.stride(0),
             N=N,
             BLOCK_N=ctx.block_n,
-            num_warps=ctx.num_warps,
+            num_warps=bwd_warps,
         )
         dw = torch.empty((N,), device=x_2d.device, dtype=w.dtype)
         sum_block = min(1024, triton.next_power_of_2(N))
@@ -305,7 +312,7 @@ class _FusedAddRMSNormFn(torch.autograd.Function):
         y = torch.empty_like(x_2d)
         rstd = torch.empty((M,), device=x.device, dtype=torch.float32)
 
-        block_n, num_warps, _ = _choose_block(N, M)
+        block_n, num_warps, _ = _choose_fwd_config(N, M)
         _add_rmsnorm_fwd_kernel[(M,)](
             x_2d, r_2d, w, z, y, rstd,
             x_2d.stride(0), r_2d.stride(0), z.stride(0), y.stride(0),
