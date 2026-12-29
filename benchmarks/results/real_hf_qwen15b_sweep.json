@@ -1,0 +1,24 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "model": "models/Qwen2.5-1.5B",
+  "dataset": "data/sft/train_50k.parquet",
+  "effective_batch_size": 16,
+  "lora_r": 16,
+  "lora_alpha": 32,
+  "unsloth_archived_baseline": {
+    "run": "pilot_8gb_1k_v2",
+    "weights": "nf4_4bit",
+    "checkpointing": "unsloth",
+    "sec_per_step": 5.569,
+    "peak_alloc_gb": 4.205,
+    "peak_reserved_gb": 4.597
+  },
+  "fastsft_results": [
+    {"name": "low_vram (bs=1, ga=16, nf4, full, recomp)", "sec_per_step": 8.232, "tokens_per_sec": 1033, "peak_alloc_gb": 1.77, "peak_reserved_gb": 3.30, "final_loss": 0.5233},
+    {"name": "nf4 (bs=2, ga=8, full, fastce)", "sec_per_step": 9.856, "tokens_per_sec": 1140, "peak_alloc_gb": 1.91, "peak_reserved_gb": 3.26, "final_loss": 0.5365},
+    {"name": "nf4 (bs=4, ga=4, full, fastce)", "sec_per_step": 12.180, "tokens_per_sec": 1167, "peak_alloc_gb": 2.46, "peak_reserved_gb": 3.32, "final_loss": 0.5449},
+    {"name": "bf16 (bs=2, ga=8, full, fastce)", "sec_per_step": 8.880, "tokens_per_sec": 1265, "peak_alloc_gb": 3.89, "peak_reserved_gb": 3.92, "final_loss": 0.5133},
+    {"name": "bf16 balanced (bs=1, ga=16, smart, fastce)", "sec_per_step": 5.975, "tokens_per_sec": 1423, "peak_alloc_gb": 5.28, "peak_reserved_gb": 5.43, "final_loss": 0.5000},
+    {"name": "bf16 max_speed (bs=1, ga=16, none, fastce)", "sec_per_step": 4.981, "tokens_per_sec": 1707, "peak_alloc_gb": 6.80, "peak_reserved_gb": 7.04, "final_loss": 0.4999}
+  ]
+}

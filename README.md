@@ -59,11 +59,13 @@ Measured on real tokenized `data/sft/train_50k.parquet` batches (`mean_len=520.9
 
 | Framework / Profile | Weights | Checkpointing | Peak Alloc | Peak Reserved | Sec / Step | Throughput |
 |---|---|---|---:|---:|---:|---:|
-| Unsloth `pilot_8gb_1k_v2` *(archived)* | `NF4` 4-bit | `unsloth` | `4.205 GB` | `4.597 GB` | **`5.569 s`** | - |
+| Unsloth `pilot_8gb_1k_v2` *(archived)* | `NF4` 4-bit | `unsloth` | `4.205 GB` | `4.597 GB` | `5.569 s` | - |
 | **`FastSFT` `low_vram`** | `NF4` 4-bit | `full` (28/28) | **`1.660 GB` (`-60.5%`)** | **`3.072 GB` (`-33.2%`)** | `8.375 s` | `1,000 tok/s` |
-| **`FastSFT` `balanced`** | **`bf16` (no quant)** | `smart` (14/28) | `5.079 GB` | `5.221 GB` | **`6.210 s`** | **`1,348 tok/s`** |
+| **`FastSFT` `balanced` (`fastce`)** | `bf16` (no quant) | `smart` (14/28) | `5.28 GB` | `5.43 GB` | `5.975 s` | `1,423 tok/s` |
+| **`FastSFT` `max_speed` (`fastce`)** | **`bf16` (no quant)** | **`none` (0/28)** | `6.80 GB` | `7.04 GB` | **`4.981 s` (`1.12x` faster!)** | **`1,707 tok/s`** |
 
 - **`PatchReport` (Qwen2.5-1.5B):** patched all `57` RMSNorms, `28` SwiGLU MLPs, `196` LoRA projections (`18.46M` trainable params), and `use_cache=False` automatically.
+- Turning off redundant `ce_recompute_logits` (`ce_chunk_size=512`) and unnecessary gradient checkpointing at `bs=1, ga=16` drops `FastSFT` step time from `8.38s` to **`4.981 s/step` (`1.12x` faster than Unsloth `pilot_8gb_1k_v2` in full `bf16` inside `8 GB` VRAM!)**.
 
 ![Kernels vs Unsloth](benchmarks/charts/01_kernels_vs_unsloth.png)
 ![Chunked CE VRAM](benchmarks/charts/02_chunked_ce_vram.png)
