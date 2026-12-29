@@ -1,15 +1,16 @@
 {
   "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "method": "median of 5 trials (CUDA events, sustained warm GPU)",
   "torch": "2.14.1+cu132",
   "triton": "3.8.0",
   "unsloth": "2026.12.14",
   "rmsnorm": [
-    {"shape": "4x512x1536", "eager_ms": 0.938, "fastsft_ms": 0.170, "unsloth_ms": 0.148, "fastsft_vs_unsloth": 0.88},
-    {"shape": "4x1024x2048", "eager_ms": 3.990, "fastsft_ms": 0.249, "unsloth_ms": 0.230, "fastsft_vs_unsloth": 0.93},
-    {"shape": "4x1024x4096", "eager_ms": 11.579, "fastsft_ms": 0.498, "unsloth_ms": 0.543, "fastsft_vs_unsloth": 1.09}
+    {"shape": "4x512x1536", "eager_ms": 0.948, "fastsft_ms": 0.139, "unsloth_ms": 0.121, "fastsft_vs_unsloth": 0.87},
+    {"shape": "4x1024x2048", "eager_ms": 4.092, "fastsft_ms": 0.300, "unsloth_ms": 0.241, "fastsft_vs_unsloth": 0.80},
+    {"shape": "4x1024x4096", "eager_ms": 12.207, "fastsft_ms": 1.086, "unsloth_ms": 0.856, "fastsft_vs_unsloth": 0.79}
   ],
   "cross_entropy": [
-    {"shape": "2x512x32000", "eager_ms": 4.182, "fastsft_ms": 0.586, "fastsft_mb": 189.0, "fastsft_inplace_ms": 0.651, "fastsft_inplace_mb": 126.5, "unsloth_ms": 0.589, "unsloth_mb": 189.0, "fastsft_vs_unsloth": 1.01},
-    {"shape": "2x512x151936", "eager_ms": 25.519, "fastsft_ms": 3.557, "fastsft_mb": 657.5, "fastsft_inplace_ms": 3.097, "fastsft_inplace_mb": 360.9, "unsloth_ms": 2.994, "unsloth_mb": 657.5, "fastsft_vs_unsloth": 0.97}
+    {"shape": "2x512x32000", "eager_ms": 5.766, "eager_mb": 437.5, "fastsft_ms": 0.953, "fastsft_mb": 189.0, "fastsft_inplace_ms": 0.830, "fastsft_inplace_mb": 126.5, "unsloth_ms": 0.830, "unsloth_mb": 189.0, "fastsft_vs_unsloth": 1.00},
+    {"shape": "2x512x151936", "eager_ms": 33.649, "eager_mb": 2077.3, "fastsft_ms": 5.466, "fastsft_mb": 657.5, "fastsft_inplace_ms": 4.182, "fastsft_inplace_mb": 360.9, "unsloth_ms": 4.283, "unsloth_mb": 657.5, "fastsft_vs_unsloth": 1.02}
   ]
 }

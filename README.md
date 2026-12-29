@@ -12,21 +12,21 @@ A **model-agnostic**, **Triton-kernel-accelerated** supervised fine-tuning (SFT)
 - **Custom fused Triton kernels (forward + backward):** `RMSNorm`, `LayerNorm`, `SwiGLU`, `GeGLU` (recompute vs cache), GQA-aware `RoPE` (optional in-place), **`FlashAttention-2 Varlen`** (zero-atomic GQA packed attention), online-softmax `Cross-Entropy` (with `inplace=True`, `softcap`, and `label_smoothing`), chunked `Linear + Cross-Entropy`, and analytic-backward `FusedLoRALinear` (standard & `bitsandbytes` NF4/INT8).
 - **Multi-GPU DDP / FSDP wrapper:** Optional `DistributedConfig` (`strategy="ddp" | "fsdp"`) with `no_sync()` gradient accumulation, decoder-layer auto-wrap policy, `MixedPrecision`, optional `CPUOffload`, and rank-0-only checkpointing/logging.
 - **Leak-free sequence packing:** `SequencePacker` emits `doc_ids` and reset `position_ids` paired with `build_packed_causal_mask()` so packed documents never attend across boundaries.
-- **Near-Unsloth & beating Unsloth kernel performance:** Measured on an **RTX 5050 Laptop 8 GB (`sm_120`, Triton `3.8.0`, PyTorch `2.14.1+cu132`)**, hitting **`1.09x` Unsloth speed on wide RMSNorm (`23.3x` vs PyTorch eager)**, **`1.01x` on 32k-vocab Cross-Entropy**, and **`0.97x` on 152k-vocab Cross-Entropy (`3.097 ms`, within `0.10 ms` of Unsloth) with `45%` less peak VRAM (`360.9 MB` vs `657.5 MB`)** via 2D chunking + `inplace=True`!
+- **Beating Unsloth on large-vocab Cross-Entropy:** Median-of-5 CUDA-event benchmarks on an **RTX 5050 Laptop 8 GB (`sm_120`, Triton `3.8.0`, PyTorch `2.14.1+cu132`)** hit **`1.02x` Unsloth speed on `152k`-vocab Cross-Entropy (`4.182` vs `4.283 ms`, `8.0x` vs eager) with `45%` less peak VRAM (`360.9` vs `657.5 MB`)**, **`1.00x` exact tie on `32k` CE**, and **`0.79x - 0.87x` on RMSNorm (`6.8x - 13.6x` vs eager)**.
 - **Up to `5.42x` less training VRAM** with explicit presets (`max_speed`, `balanced`, `low_vram`, `extreme_vram`) plus individual knob overrides and an analytical `estimate_memory()` / `recommend_profile()` planner.
 - **Zero model lock-in:** Works on any custom decoder-only Transformer via `ModelSpec` auto-detection or explicit hook registration.
 
 ## Verified GPU Benchmarks (`RTX 5050 Laptop 8 GB`, `bf16`)
 
-### 1. Side-by-Side vs Unsloth Triton Kernels (fwd + bwd)
+### 1. Side-by-Side vs Unsloth Triton Kernels (fwd + bwd, median of 5 trials)
 
 | Kernel | Shape | PyTorch Eager | **`fastsft` Triton** | Unsloth Triton | `fastsft` vs Eager | `fastsft` vs Unsloth |
 |---|---|---:|---:|---:|---:|---:|
-| **RMSNorm** | `4x512x1536` | `0.938 ms` | **`0.170 ms`** | `0.148 ms` | **`5.5x` faster** | `0.88x` |
-| **RMSNorm** | `4x1024x2048` | `3.990 ms` | **`0.249 ms`** | `0.230 ms` | **`16.0x` faster** | **`0.93x`** |
-| **RMSNorm** | `4x1024x4096` | `11.579 ms` | **`0.498 ms`** | `0.543 ms` | **`23.3x` faster** | **`1.09x` (faster)** |
-| **Cross-Entropy** | `2x512x32000` | `4.182 ms` | **`0.586 ms`** (`189 MB`, `out`) / `0.651 ms` (`126.5 MB`, `inplace`) | `0.589 ms` (`189 MB`) | **`7.1x` faster** | **`1.01x` (faster)** |
-| **Cross-Entropy** | `2x512x151936` | `25.519 ms` | **`3.097 ms`** (`360.9 MB`, `inplace`) / `3.557 ms` (`out`) | `2.994 ms` (`657.5 MB`) | **`8.2x` faster** | **`0.97x` (`-45%` VRAM)** |
+| **RMSNorm** | `4x512x1536` | `0.948 ms` | **`0.139 ms`** | `0.121 ms` | **`6.8x` faster** | `0.87x` |
+| **RMSNorm** | `4x1024x2048` | `4.092 ms` | **`0.300 ms`** | `0.241 ms` | **`13.6x` faster** | `0.80x` |
+| **RMSNorm** | `4x1024x4096` | `12.207 ms` | **`1.086 ms`** | `0.856 ms` | **`11.2x` faster** | `0.79x` |
+| **Cross-Entropy** | `2x512x32000` | `5.766 ms` | **`0.830 ms`** (`126.5 MB`, `inplace`) | `0.830 ms` (`189.0 MB`) | **`6.9x` faster** | **`1.00x` (tie, `-33%` VRAM)** |
+| **Cross-Entropy** | **`2x512x151936`** | `33.649 ms` | **`4.182 ms`** (`360.9 MB`, `inplace`) | `4.283 ms` (`657.5 MB`) | **`8.0x` faster** | **`1.02x` (faster, `-45%` VRAM)** |
 
 ### 2. All `fastsft` Micro-Benchmarks (fwd + bwd, VRAM & Latency)
 

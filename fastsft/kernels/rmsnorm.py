@@ -191,17 +191,20 @@ def _rmsnorm_eager(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.T
     return (xf * rstd).to(orig_dtype) * weight
 
 
-def _choose_block(n: int) -> tuple[int, int]:
+def _choose_block(n: int, m: int = 0) -> tuple[int, int, int]:
+    """Return (BLOCK_N, num_warps, rows_per_prog) tuned for fwd+bwd on sm_120."""
     block = triton.next_power_of_2(n)
+    if block <= 1024:
+        return block, 2, 1
+    if n <= 1536:
+        return block, 2, 1
     if block <= 2048:
-        num_warps = 4
-    elif block <= 4096:
-        num_warps = 8
-    elif block <= 16384:
-        num_warps = 16
-    else:
-        num_warps = 32
-    return block, num_warps
+        return block, 4, (4 if m >= 512 else 1)
+    if block <= 4096:
+        return block, 8, 1
+    if block <= 16384:
+        return block, 16, 1
+    return block, 32, 1
 
 
 class _FusedRMSNormFn(torch.autograd.Function):
@@ -214,8 +217,7 @@ class _FusedRMSNormFn(torch.autograd.Function):
         y = torch.empty_like(x_2d)
         rstd = torch.empty((M,), device=x.device, dtype=torch.float32)
 
-        block_n, num_warps = _choose_block(N)
-        rows_per_prog = 4 if (block_n <= 2048 and M >= 512) else 1
+        block_n, num_warps, rows_per_prog = _choose_block(N, M)
         grid = (triton.cdiv(M, rows_per_prog),)
         _rmsnorm_fwd_kernel[grid](
             x_2d,
@@ -303,7 +305,7 @@ class _FusedAddRMSNormFn(torch.autograd.Function):
         y = torch.empty_like(x_2d)
         rstd = torch.empty((M,), device=x.device, dtype=torch.float32)
 
-        block_n, num_warps = _choose_block(N)
+        block_n, num_warps, _ = _choose_block(N, M)
         _add_rmsnorm_fwd_kernel[(M,)](
             x_2d, r_2d, w, z, y, rstd,
             x_2d.stride(0), r_2d.stride(0), z.stride(0), y.stride(0),
