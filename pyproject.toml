@@ -3,13 +3,22 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mathllm"
+name = "fastsft"
 version = "0.1.0"
-description = "Modular Qwen2.5-1.5B math post-training, RLVR, and inference benchmarking toolkit"
+description = "Model-agnostic, Triton-kernel-accelerated SFT framework with explicit speed vs VRAM tradeoffs"
+readme = "README.md"
 requires-python = ">=3.10"
+dependencies = [
+    "torch>=2.1",
+]
+
+[project.optional-dependencies]
+triton = ["triton>=2.2"]
+hf = ["transformers>=4.40", "peft>=0.10", "bitsandbytes>=0.43"]
+dev = ["pytest>=7.0", "matplotlib>=3.7"]
 
 [tool.setuptools.packages.find]
-include = ["mathllm*", "rl*", "inference*"]
+include = ["fastsft*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

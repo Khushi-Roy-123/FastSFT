@@ -1,0 +1,50 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "model_cfg": {
+    "vocab_size": 64000,
+    "hidden_size": 1024,
+    "intermediate_size": 2816,
+    "num_layers": 12,
+    "num_heads": 16,
+    "num_kv_heads": 4,
+    "max_seq_len": 1024,
+    "rms_eps": 1e-06,
+    "rope_theta": 10000.0,
+    "use_fast_rope": false,
+    "rope_inplace": false
+  },
+  "batch": [
+    2,
+    1024
+  ],
+  "results": [
+    {
+      "profile": "eager_pytorch",
+      "tokens_per_sec": 8341.6,
+      "peak_vram_gb": 3.091,
+      "elapsed_sec": 2.455,
+      "final_loss": 11.16529
+    },
+    {
+      "profile": "max_speed",
+      "tokens_per_sec": 10555.7,
+      "peak_vram_gb": 2.277,
+      "elapsed_sec": 1.94,
+      "final_loss": 11.16543
+    },
+    {
+      "profile": "balanced",
+      "tokens_per_sec": 9983.2,
+      "peak_vram_gb": 1.271,
+      "elapsed_sec": 2.051,
+      "final_loss": 11.16546
+    },
+    {
+      "profile": "low_vram",
+      "tokens_per_sec": 8143.6,
+      "peak_vram_gb": 0.57,
+      "elapsed_sec": 2.515,
+      "final_loss": 11.16607
+    }
+  ]
+}

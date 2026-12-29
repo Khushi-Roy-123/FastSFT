@@ -1,0 +1,104 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "torch": "2.14.1+cu132",
+  "rmsnorm": [
+    {
+      "shape": "4x512x1536",
+      "eager_ms": 0.912,
+      "triton_ms": 0.138,
+      "speedup_x": 6.59,
+      "eager_mb": 90.0,
+      "triton_mb": 24.5,
+      "vram_saved_pct": 72.8
+    },
+    {
+      "shape": "4x1024x2048",
+      "eager_ms": 3.776,
+      "triton_ms": 0.257,
+      "speedup_x": 14.71,
+      "eager_mb": 240.0,
+      "triton_mb": 64.7,
+      "vram_saved_pct": 73.1
+    },
+    {
+      "shape": "4x1024x4096",
+      "eager_ms": 8.203,
+      "triton_ms": 0.516,
+      "speedup_x": 15.89,
+      "eager_mb": 480.0,
+      "triton_mb": 129.3,
+      "vram_saved_pct": 73.1
+    }
+  ],
+  "swiglu": [
+    {
+      "shape": "4x512x4096",
+      "eager_ms": 1.592,
+      "cache_ms": 1.701,
+      "recompute_ms": 1.176,
+      "speedup_cache_x": 0.94,
+      "speedup_recompute_x": 1.35,
+      "eager_mb": 112.0,
+      "cache_mb": 112.0,
+      "recompute_mb": 96.0
+    },
+    {
+      "shape": "4x1024x8960",
+      "eager_ms": 5.172,
+      "cache_ms": 2.759,
+      "recompute_ms": 2.196,
+      "speedup_cache_x": 1.87,
+      "speedup_recompute_x": 2.36,
+      "eager_mb": 490.0,
+      "cache_mb": 490.0,
+      "recompute_mb": 420.0
+    }
+  ],
+  "rope": [
+    {
+      "shape": "4x(12/2)x1024x128",
+      "eager_ms": 1.593,
+      "triton_ms": 0.438,
+      "speedup_x": 3.64,
+      "eager_mb": 86.5,
+      "triton_mb": 70.3
+    },
+    {
+      "shape": "4x(32/8)x512x128",
+      "eager_ms": 2.549,
+      "triton_ms": 0.659,
+      "speedup_x": 3.87,
+      "eager_mb": 120.3,
+      "triton_mb": 100.1
+    }
+  ],
+  "linear_ce": [
+    {
+      "shape": "N=1024,D=1536,V=32000,c=256",
+      "eager_ms": 28.99,
+      "eager_mb": 633.0,
+      "chunked_recomp_ms": 29.62,
+      "chunked_recomp_mb": 290.0,
+      "chunked_fast_ms": 37.26,
+      "chunked_fast_mb": 355.0
+    },
+    {
+      "shape": "N=1024,D=1536,V=151936,c=256",
+      "eager_ms": 162.17,
+      "eager_mb": 2889.3,
+      "chunked_recomp_ms": 204.89,
+      "chunked_recomp_mb": 1110.6,
+      "chunked_fast_ms": 174.04,
+      "chunked_fast_mb": 1411.3
+    },
+    {
+      "shape": "N=2048,D=1536,V=151936,c=256",
+      "eager_ms": 329.79,
+      "eager_mb": 5268.3,
+      "chunked_recomp_ms": 405.36,
+      "chunked_recomp_mb": 1116.6,
+      "chunked_fast_ms": 333.91,
+      "chunked_fast_mb": 1420.3
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "torch": "2.14.1+cu132",
+  "triton": "3.8.0",
+  "unsloth": "2026.12.14",
+  "rmsnorm": [
+    {"shape": "4x512x1536", "eager_ms": 0.941, "fastsft_ms": 0.149, "unsloth_ms": 0.109, "fastsft_vs_unsloth": 0.73},
+    {"shape": "4x1024x2048", "eager_ms": 4.036, "fastsft_ms": 0.254, "unsloth_ms": 0.235, "fastsft_vs_unsloth": 0.93},
+    {"shape": "4x1024x4096", "eager_ms": 13.007, "fastsft_ms": 0.633, "unsloth_ms": 0.633, "fastsft_vs_unsloth": 1.00}
+  ],
+  "cross_entropy": [
+    {"shape": "2x512x32000", "eager_ms": 4.583, "eager_mb": 437.5, "fastsft_ms": 0.592, "fastsft_mb": 125.0, "fastsft_inplace_ms": 0.661, "fastsft_inplace_mb": 62.5, "unsloth_ms": 0.586, "unsloth_mb": 125.0, "fastsft_vs_unsloth": 0.99},
+    {"shape": "2x512x151936", "eager_ms": 30.320, "eager_mb": 2077.3, "fastsft_ms": 4.462, "fastsft_mb": 593.5, "fastsft_inplace_ms": 3.156, "fastsft_inplace_mb": 296.8, "unsloth_ms": 2.898, "unsloth_mb": 593.5, "fastsft_vs_unsloth": 0.92}
+  ]
+}
