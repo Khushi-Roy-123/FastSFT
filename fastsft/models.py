@@ -269,7 +269,7 @@ def _quantize_linear(linear: nn.Linear, mode: str) -> nn.Module:
         return linear
 
     if linear.bias is not None and q_layer.bias is not None:
-        q_layer.bias.data.copy_(linear.bias.data.to(device))
+        q_layer.bias = nn.Parameter(linear.bias.data.to(device), requires_grad=False)
     return q_layer
 
 
@@ -384,6 +384,11 @@ def patch_model(
     config.validate()
     spec = spec or ModelSpec()
     report = PatchReport(profile_name=config.name)
+
+    # Disable HF KV-cache during training so gradient checkpointing never appends K/V twice
+    if hasattr(model, "config") and getattr(model.config, "use_cache", False):
+        model.config.use_cache = False
+        report.notes.append("Disabled model.config.use_cache for training.")
 
     _patch_recursive(model, "", config, spec, report)
 

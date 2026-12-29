@@ -1,0 +1,30 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "model": "models/Qwen2.5-1.5B",
+  "dataset": "data/sft/train_50k.parquet",
+  "profile": "balanced",
+  "ce_chunk_size": 512,
+  "steps": 10,
+  "grad_accum": 16,
+  "total_tokens": 83736,
+  "wall_sec": 62.098,
+  "sec_per_step": 6.21,
+  "tokens_per_sec": 1348.4,
+  "peak_alloc_gb": 5.079,
+  "peak_reserved_gb": 5.221,
+  "first_loss": 0.5356,
+  "last_loss": 0.4025,
+  "losses": [
+    0.5356,
+    0.5584,
+    0.4399,
+    0.6007,
+    0.499,
+    0.5241,
+    0.6307,
+    0.5715,
+    0.5597,
+    0.4025
+  ],
+  "patch_report": "PatchReport(profile=balanced, rmsnorm=57, layernorm=0, swiglu=28, geglu=0, lora=196, quant=0, ckpt_layers=14, trainable=18,464,768/1,562,179,072 (1.18%))"
+}

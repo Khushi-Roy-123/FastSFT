@@ -53,6 +53,18 @@ A **model-agnostic**, **Triton-kernel-accelerated** supervised fine-tuning (SFT)
 | **`balanced`** | **`9,983.2 tok/s`** | **`1.271 GB`** | **`1.20x`** | **`-58.9%` (`2.43x` smaller)** |
 | **`low_vram` (NF4)** | `8,143.6 tok/s` | **`0.570 GB`** | `0.98x` | **`-81.6%` (`5.42x` smaller)** |
 
+### 4. Real End-to-End HF SFT (`models/Qwen2.5-1.5B` + `NuminaMath-CoT`, `bs=1, grad_accum=16, r=16`)
+
+Measured on real tokenized `data/sft/train_50k.parquet` batches (`mean_len=520.9 tok`, `83,736` tokens / 10 steps) vs the archived Unsloth `pilot_8gb_1k_v2` run on the same RTX 5050 Laptop 8 GB GPU (`benchmarks/bench_real_hf.py`):
+
+| Framework / Profile | Weights | Checkpointing | Peak Alloc | Peak Reserved | Sec / Step | Throughput |
+|---|---|---|---:|---:|---:|---:|
+| Unsloth `pilot_8gb_1k_v2` *(archived)* | `NF4` 4-bit | `unsloth` | `4.205 GB` | `4.597 GB` | **`5.569 s`** | - |
+| **`FastSFT` `low_vram`** | `NF4` 4-bit | `full` (28/28) | **`1.660 GB` (`-60.5%`)** | **`3.072 GB` (`-33.2%`)** | `8.375 s` | `1,000 tok/s` |
+| **`FastSFT` `balanced`** | **`bf16` (no quant)** | `smart` (14/28) | `5.079 GB` | `5.221 GB` | **`6.210 s`** | **`1,348 tok/s`** |
+
+- **`PatchReport` (Qwen2.5-1.5B):** patched all `57` RMSNorms, `28` SwiGLU MLPs, `196` LoRA projections (`18.46M` trainable params), and `use_cache=False` automatically.
+
 ![Kernels vs Unsloth](benchmarks/charts/01_kernels_vs_unsloth.png)
 ![Chunked CE VRAM](benchmarks/charts/02_chunked_ce_vram.png)
 ![Training Tradeoffs](benchmarks/charts/03_training_tradeoffs.png)
