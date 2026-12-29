@@ -71,6 +71,25 @@ Measured on real tokenized `data/sft/train_50k.parquet` batches (`mean_len=520.9
 ![Chunked CE VRAM](benchmarks/charts/02_chunked_ce_vram.png)
 ![Training Tradeoffs](benchmarks/charts/03_training_tradeoffs.png)
 
+### 5. Full 1,000-Step `Qwen2.5-1.5B` SFT Run & `MATH-500` Evaluation
+
+Same model, dataset (`data/sft/train_50k.parquet`), `eff_batch=16` (`bs=1, grad_accum=16`), `max_seq_len=1536`, `LoRA r=16/alpha=32`, `lr=1.5e-4`, cosine schedule (`warmup=50`), `seed=42`, and exact same `mathllm` SymPy grader (`n=500`, greedy, `max_new_tokens=1024`) via `benchmarks/run_full_qwen_sft.py`:
+
+| Model / Framework | Weights | Runtime (1k steps) | Avg `sec/step` | Peak VRAM (alloc / resv) | `val_500` Best Loss | `MATH-500` Strict | **`MATH-500` Norm** | `\boxed{}` | Cutoffs |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Base (`Qwen2.5-1.5B`) | `bf16` | - | - | - | - | `19.8%` (99) | `20.4%` (102) | `50.6%` | `103` |
+| Unsloth `pilot_8gb_1k_v2` *(archived)* | `NF4` 4-bit | **`5,569 s`** | **`5.569 s`** | **`4.21 / 4.60 GB`** | `0.4521` *(sample-mean)* | `36.8%` (184) | `38.4%` (192) | `90.4%` | `46` |
+| **`FastSFT` 1k (`smart every_4`, `chunk=512`)** | **`bf16` (merged)** | `6,020 s` | `6.020 s` (`5.43 s` cool) | `6.41 / 6.60 GB` | `0.4673` *(tok-weighted)* | **`42.0%` (210)** | **`43.4%` (217)** | **`94.2%`** | **`26`** |
+
+- **Paired McNemar (`FastSFT 1k bf16` vs `Unsloth 1k NF4`):** **`+5.20 pp` strict (`p = 0.0103`, `61` vs `35`)** and **`+5.00 pp` norm (`p = 0.0134`, `60` vs `35`)**. Mean output length dropped `398.4 -> 356.0` tokens and `EOS` stop rate rose `90.8% -> 94.8%`.
+- **Precision caveat (honest comparison):** `FastSFT` trained and evaluated in full `bf16` (merged), whereas Unsloth `pilot_8gb_1k_v2` trained and evaluated in 4-bit `NF4` (`unmerged LoRA`). Earlier `qwen-math-archive` precision ablations showed `bf16` merge alone contributes roughly `+2.2 pp` norm over `NF4+LoRA` on `MATH-500`; `FastSFT`'s chunked `Linear+CE` and `every_4` checkpointing are what let full `bf16` fit inside `8 GB` VRAM (`6.60 / 7.53 GiB`).
+- **Kernel exactness verified:** `fast_linear_cross_entropy` matched eager `F.cross_entropy` to **`1.19e-7`** max per-sample difference (`0.458467` vs `0.458467` token-weighted, `0.432132` vs `0.432132` sample-mean across `50` `val_500` items). Notice HF `Trainer`'s `bs=1` sample-mean `eval_loss` runs lower than token-weighted `eval_loss` (`-0.026` on that 50-item slice).
+- **Thermal throttling note:** Steps `1-250` (`~59°C`, `34.8 W`) ran at **`5.432 s/step`** (faster than Unsloth's `5.569 s/step`). Sustained `66-68°C` laptop throttling (`32.8 W`) pulled steps `251-1000` to `6.06-6.31 s/step` (`6.020 s/step` overall, `0.925x`).
+- **Level-wise `MATH-500` norm (%):** `L1 76.7%` (vs `79.1%`) | `L2 68.9%` (`+4.5`) | `L3 52.4%` (`+6.7`) | `L4 35.9%` (`+7.0`) | `L5 15.7%` (`+4.5`).
+
+![Full Qwen2.5-1.5B 1k-step training](benchmarks/charts/04_full_qwen_1k.png)
+![MATH-500 FastSFT vs Unsloth](benchmarks/charts/05_math500_fastsft_vs_unsloth.png)
+
 ## 10-Line Quickstart
 
 ```python
