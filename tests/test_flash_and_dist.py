@@ -111,3 +111,57 @@ def test_distributed_config_and_single_rank_safety():
     assert make_distributed_sampler(torch.utils.data.TensorDataset(torch.zeros(4, 2))) is None
     with no_sync_context(toy, should_sync=False):
         pass
+
+
+def _ddp_gloo_worker(rank: int, world_size: int, port: int, out_dir: str) -> None:
+    import os
+
+    from fastsft import SFTTrainer, TrainConfig, cleanup_distributed, get_profile
+
+    os.environ["MASTER_ADDR"] = "127.0.0.1"
+    os.environ["MASTER_PORT"] = str(port)
+    os.environ["RANK"] = str(rank)
+    os.environ["LOCAL_RANK"] = str(rank)
+    os.environ["WORLD_SIZE"] = str(world_size)
+
+    mcfg = CustomLMConfig(
+        vocab_size=64, hidden_size=32, intermediate_size=64,
+        num_layers=2, num_heads=2, num_kv_heads=1, max_seq_len=16,
+    )
+    torch.manual_seed(0)
+    model = CustomDecoderLM(mcfg)
+    trade = get_profile(
+        "balanced", use_triton=False, mixed_precision="fp32",
+        ce_mode="eager", lora_r=4, lora_alpha=8,
+    )
+    torch.manual_seed(100 + rank)
+    ids = torch.randint(0, 64, (2, 16))
+    batch = {"input_ids": ids, "labels": ids.clone(), "attention_mask": torch.ones_like(ids)}
+
+    trainer = SFTTrainer(
+        model,
+        tradeoff=trade,
+        train_cfg=TrainConfig(max_steps=3, grad_accum_steps=2, warmup_steps=1, log_every=10, output_dir=out_dir),
+        distributed=DistributedConfig(strategy="ddp", backend="gloo", mixed_precision="fp32"),
+    )
+    res = trainer.train([batch])
+    assert res.steps == 3
+    cleanup_distributed()
+
+
+def test_ddp_two_rank_gloo_end_to_end(tmp_path):
+    """Verify DDP wrapping, no_sync grad-accum, and rank-0-only checkpointing across 2 real ranks."""
+    import socket
+
+    import torch.multiprocessing as mp
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+
+    mp.spawn(_ddp_gloo_worker, args=(2, port, str(tmp_path / "ddp_run")), nprocs=2, join=True)
+    assert (tmp_path / "ddp_run" / "checkpoint_final.pt").is_file()
+    assert (tmp_path / "ddp_run" / "metrics.jsonl").is_file()
+    # Rank 0 only -> exactly 3 lines (one per step), not 6!
+    lines = (tmp_path / "ddp_run" / "metrics.jsonl").read_text().strip().splitlines()
+    assert len(lines) == 3

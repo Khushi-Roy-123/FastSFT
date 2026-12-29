@@ -1,0 +1,17 @@
+{
+  "gpu": "NVIDIA GeForce RTX 5050 Laptop GPU",
+  "world_size": 1,
+  "strategy": "none",
+  "sharding": null,
+  "profile": "balanced",
+  "batch_size_per_rank": 2,
+  "seq_len": 1024,
+  "grad_accum": 2,
+  "steps_timed": 5,
+  "wall_sec": 2.083,
+  "avg_step_ms": 416.68,
+  "per_rank_tok_per_sec": 9830.0,
+  "global_tok_per_sec": 9830.0,
+  "max_peak_vram_gb": 1.293,
+  "final_loss": 11.12689
+}

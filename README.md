@@ -40,6 +40,7 @@ A **model-agnostic**, **Triton-kernel-accelerated** supervised fine-tuning (SFT)
 | **GeGLU** (`recompute`) | `4x1024x8960` | `3.793 ms` | **`1.738 ms`** | **`2.18x`** | `510.0 MB` | **`440.0 MB` (`-13.7%`)** |
 | **LayerNorm** (`w+b`) | `4x1024x2048` | `0.696 ms` | **`0.328 ms`** | **`2.12x`** | `294.0 MB` | `295.3 MB` |
 | **FlashVarlen** (`4` docs, GQA) | `2048x(16/4)x128` | `2.151 ms` | **`1.777 ms`** | **`1.21x`** | `78.2 MB` | **`76.1 MB`** |
+| **Add+RMSNorm** (fused) | `4x1024x4096` | `15.064 ms` | **`2.755 ms`** (`1.49x` vs sep) | **`5.47x`** | `608.0 MB` | **`289.3 MB` (`-52.4%`)** |
 | **Linear+CE** (`chunk=256`) | `2048x1536x151936` | `329.79 ms` | **`333.91 ms`** (`fast`) | `0.99x` | `5,268.3 MB` | **`1,420.3 MB` (`-73.0%`)** |
 | **Linear+CE** (`recomp`) | `2048x1536x151936` | `329.79 ms` | `405.36 ms` | `0.81x` | `5,268.3 MB` | **`1,116.6 MB` (`-78.8%`)** |
 
@@ -93,7 +94,11 @@ python benchmarks/make_charts.py
 ## Honest Notes & Next Kernel Targets
 
 - `fast_cross_entropy(..., inplace=True)` eliminates the `(B*T, V)` `dlogits` allocation completely, cutting peak VRAM to **`296.8 MB`** at `2x512x151936` (**`2x` less VRAM than Unsloth** and **`7.0x` less than PyTorch eager**) while running at **`92%`** of Unsloth's latency. Keep `inplace=False` (default on the standalone function) whenever caller code reuses `logits` after `backward()`.
-- Planned additions: multi-GPU NCCL scaling benchmarks (>1 physical GPU) and fused `RMSNorm + residual add` kernel.
+- Multi-GPU NCCL scaling harness (`benchmarks/bench_distributed.py`) is ready and verified with a 1-GPU baseline (`9,830 tok/s`, `1.293 GB`, `416.7 ms/step`) plus a 2-rank CPU `gloo` DDP integration test. Multi-GPU NCCL numbers are intentionally left blank until run on a `>1` physical GPU node:
+  ```bash
+  torchrun --nproc_per_node=2 benchmarks/bench_distributed.py --strategy ddp --output benchmarks/results/dist_2gpu_ddp.json
+  torchrun --nproc_per_node=4 benchmarks/bench_distributed.py --strategy fsdp --sharding full_shard --output benchmarks/results/dist_4gpu_fsdp.json
+  ```
 
 ## Previous Project Archive
 

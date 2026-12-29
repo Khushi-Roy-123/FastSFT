@@ -20,7 +20,7 @@ def can_use_triton(tensor: torch.Tensor, enabled: bool = True) -> bool:
     return bool(enabled and HAS_TRITON and tensor.is_cuda)
 
 
-from fastsft.kernels.rmsnorm import fast_rmsnorm  # noqa: E402
+from fastsft.kernels.rmsnorm import fast_add_rmsnorm, fast_rmsnorm  # noqa: E402
 from fastsft.kernels.layernorm import fast_layernorm  # noqa: E402
 from fastsft.kernels.swiglu import fast_swiglu  # noqa: E402
 from fastsft.kernels.geglu import fast_geglu  # noqa: E402
@@ -39,6 +39,7 @@ __all__ = [
     "HAS_TRITON",
     "can_use_triton",
     "fast_rmsnorm",
+    "fast_add_rmsnorm",
     "fast_layernorm",
     "fast_swiglu",
     "fast_geglu",

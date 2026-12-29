@@ -206,3 +206,11 @@ Computes exact per-document attention over packed sequences described by `cu_seq
   - `dQ` kernel parallelizes over `(M-tile, doc, q_head)`.
   - `dK/dV` kernel parallelizes over `(N-tile, doc, kv_head)` and loops over the GQA query-head group directly in registers.
 - **RTX 5050 result (`2048` packed tokens, `4` docs, GQA `16/4`, `D=128 bf16`):** **`1.777 ms` (`76.1 MB`)** vs `2.151 ms` (`78.2 MB`) PyTorch per-doc SDPA loop (**`1.21x` faster**).
+
+---
+
+## 9. Fused Residual Add + RMSNorm (`fastsft/kernels/rmsnorm.py`)
+
+Fuses `z = x + residual; y = RMSNorm(z, weight, eps)` into a single forward launch and a single backward launch (with optional upstream `dz` from the skip branch):
+
+- **RTX 5050 result (`4x1024x4096 bf16`):** **`2.755 ms` (`289.3 MB`)** vs `4.114 ms` separate `add + fast_rmsnorm` (**`1.49x` faster**) and `15.064 ms` (`608.0 MB`) eager (**`5.47x` faster, `-52.4%` VRAM**).

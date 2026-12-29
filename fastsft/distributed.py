@@ -81,7 +81,7 @@ def init_distributed(backend: str | None = None) -> tuple[int, int, int]:
     local_rank = int(os.environ.get("LOCAL_RANK", "0"))
     chosen_backend = backend or ("nccl" if torch.cuda.is_available() else "gloo")
 
-    if torch.cuda.is_available():
+    if chosen_backend == "nccl" and torch.cuda.is_available() and local_rank < torch.cuda.device_count():
         torch.cuda.set_device(local_rank)
     if not dist.is_initialized():
         dist.init_process_group(backend=chosen_backend, init_method="env://")

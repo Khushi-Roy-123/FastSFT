@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from fastsft.kernels import (
     HAS_TRITON,
     FusedLoRALinear,
+    fast_add_rmsnorm,
     fast_cross_entropy,
     fast_geglu,
     fast_layernorm,
@@ -44,6 +45,40 @@ def test_rmsnorm_fwd_bwd_parity(dtype, atol, rtol, shape):
     # Sum over hundreds of bf16 rows accumulates rounding slightly differently in fp32
     dw_atol = atol if dtype == torch.float32 else 0.15
     dw_rtol = rtol if dtype == torch.float32 else 0.05
+    torch.testing.assert_close(w_tri.grad, w_ref.grad, atol=dw_atol, rtol=dw_rtol)
+
+
+@requires_cuda_triton
+@pytest.mark.parametrize("use_dz", [True, False])
+@pytest.mark.parametrize("dtype,atol,rtol", [(torch.float32, 1e-5, 1e-4), (torch.bfloat16, 2.5e-2, 2.5e-2)])
+@pytest.mark.parametrize("shape", [(4, 128, 1536), (3, 37, 1025)])
+def test_add_rmsnorm_fwd_bwd_parity(use_dz, dtype, atol, rtol, shape):
+    torch.manual_seed(14)
+    x_ref = torch.randn(shape, device="cuda", dtype=dtype, requires_grad=True)
+    r_ref = torch.randn(shape, device="cuda", dtype=dtype, requires_grad=True)
+    w_ref = torch.randn(shape[-1], device="cuda", dtype=dtype, requires_grad=True)
+    dy = torch.randn(shape, device="cuda", dtype=dtype)
+    dz = torch.randn(shape, device="cuda", dtype=dtype) if use_dz else None
+
+    z_ref = x_ref + r_ref
+    zf = z_ref.float()
+    y_ref = (zf * torch.rsqrt(zf.pow(2).mean(-1, keepdim=True) + 1e-6) * w_ref.float()).to(dtype)
+    loss_ref = (y_ref * dy).sum() + ((z_ref * dz).sum() if use_dz else 0.0)
+    loss_ref.backward()
+
+    x_tri = x_ref.detach().clone().requires_grad_(True)
+    r_tri = r_ref.detach().clone().requires_grad_(True)
+    w_tri = w_ref.detach().clone().requires_grad_(True)
+    y_tri, z_tri = fast_add_rmsnorm(x_tri, r_tri, w_tri, eps=1e-6, use_triton=True)
+    loss_tri = (y_tri * dy).sum() + ((z_tri * dz).sum() if use_dz else 0.0)
+    loss_tri.backward()
+
+    torch.testing.assert_close(z_tri, z_ref, atol=atol, rtol=rtol)
+    torch.testing.assert_close(y_tri, y_ref, atol=atol, rtol=rtol)
+    torch.testing.assert_close(x_tri.grad, x_ref.grad, atol=atol, rtol=rtol)
+    torch.testing.assert_close(r_tri.grad, r_ref.grad, atol=atol, rtol=rtol)
+    dw_atol = atol if dtype == torch.float32 else 0.25
+    dw_rtol = rtol if dtype == torch.float32 else 0.08
     torch.testing.assert_close(w_tri.grad, w_ref.grad, atol=dw_atol, rtol=dw_rtol)
 
 

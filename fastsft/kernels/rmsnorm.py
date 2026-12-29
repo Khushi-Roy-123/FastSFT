@@ -89,6 +89,83 @@ if HAS_TRITON:
 
         tl.store(DW_PART_ptr + pid * stride_dw + cols, dw_acc, mask=mask)
 
+    @triton.jit
+    def _add_rmsnorm_fwd_kernel(
+        X_ptr,
+        R_ptr,
+        W_ptr,
+        Z_ptr,
+        Y_ptr,
+        RSTD_ptr,
+        stride_x,
+        stride_r,
+        stride_z,
+        stride_y,
+        N,
+        eps,
+        BLOCK_N: tl.constexpr,
+    ):
+        row = tl.program_id(0)
+        cols = tl.arange(0, BLOCK_N)
+        mask = cols < N
+
+        x = tl.load(X_ptr + row * stride_x + cols, mask=mask, other=0.0).to(tl.float32)
+        r = tl.load(R_ptr + row * stride_r + cols, mask=mask, other=0.0).to(tl.float32)
+        w = tl.load(W_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+
+        z = x + r
+        tl.store(Z_ptr + row * stride_z + cols, z, mask=mask)
+
+        mean_sq = tl.sum(z * z, axis=0) / N
+        rstd = tl.rsqrt(mean_sq + eps)
+        tl.store(RSTD_ptr + row, rstd)
+
+        y = z * rstd * w
+        tl.store(Y_ptr + row * stride_y + cols, y, mask=mask)
+
+    @triton.jit
+    def _add_rmsnorm_bwd_kernel(
+        Z_ptr,
+        W_ptr,
+        DY_ptr,
+        DZ_ptr,
+        RSTD_ptr,
+        DX_ptr,
+        DW_PART_ptr,
+        stride_z,
+        stride_dy,
+        stride_dz,
+        stride_dx,
+        stride_dw,
+        M,
+        N,
+        HAS_DZ: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+    ):
+        pid = tl.program_id(0)
+        num_progs = tl.num_programs(0)
+        cols = tl.arange(0, BLOCK_N)
+        mask = cols < N
+        w = tl.load(W_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+        dw_acc = tl.zeros((BLOCK_N,), dtype=tl.float32)
+
+        for row in range(pid, M, num_progs):
+            z = tl.load(Z_ptr + row * stride_z + cols, mask=mask, other=0.0).to(tl.float32)
+            dy = tl.load(DY_ptr + row * stride_dy + cols, mask=mask, other=0.0).to(tl.float32)
+            rstd = tl.load(RSTD_ptr + row).to(tl.float32)
+
+            z_hat = z * rstd
+            m = dy * w
+            c = tl.sum(m * z_hat, axis=0) / N
+            dx = rstd * (m - z_hat * c)
+            if HAS_DZ:
+                dx = dx + tl.load(DZ_ptr + row * stride_dz + cols, mask=mask, other=0.0).to(tl.float32)
+
+            tl.store(DX_ptr + row * stride_dx + cols, dx, mask=mask)
+            dw_acc += dy * z_hat
+
+        tl.store(DW_PART_ptr + pid * stride_dw + cols, dw_acc, mask=mask)
+
 
 def _rmsnorm_eager(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.Tensor:
     orig_dtype = x.dtype
@@ -182,3 +259,79 @@ def fast_rmsnorm(
     if can_use_triton(x, enabled=use_triton) and x.shape[-1] <= 65536:
         return _FusedRMSNormFn.apply(x, weight, eps)
     return _rmsnorm_eager(x, weight, eps)
+
+
+class _FusedAddRMSNormFn(torch.autograd.Function):
+    @staticmethod
+    def forward(
+        ctx,
+        x: torch.Tensor,
+        residual: torch.Tensor,
+        weight: torch.Tensor,
+        eps: float,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        orig_shape = x.shape
+        x_2d = x.contiguous().view(-1, orig_shape[-1])
+        r_2d = residual.contiguous().view(-1, orig_shape[-1])
+        M, N = x_2d.shape
+        w = weight.contiguous()
+        z = torch.empty_like(x_2d)
+        y = torch.empty_like(x_2d)
+        rstd = torch.empty((M,), device=x.device, dtype=torch.float32)
+
+        block_n, num_warps = _choose_block(N)
+        _add_rmsnorm_fwd_kernel[(M,)](
+            x_2d, r_2d, w, z, y, rstd,
+            x_2d.stride(0), r_2d.stride(0), z.stride(0), y.stride(0),
+            N, eps,
+            BLOCK_N=block_n,
+            num_warps=num_warps,
+        )
+        ctx.save_for_backward(z, w, rstd)
+        ctx.meta = (orig_shape, block_n, num_warps)
+        return y.view(orig_shape), z.view(orig_shape)
+
+    @staticmethod
+    def backward(ctx, dy: torch.Tensor, dz: torch.Tensor | None):
+        z, w, rstd = ctx.saved_tensors
+        orig_shape, block_n, num_warps = ctx.meta
+        M, N = z.shape
+        dy_2d = dy.contiguous().view(M, N)
+        has_dz = dz is not None
+        dz_2d = dz.contiguous().view(M, N) if has_dz else dy_2d
+        dx = torch.empty_like(z)
+
+        sms = torch.cuda.get_device_properties(z.device).multi_processor_count
+        num_progs = min(M, max(sms * 4, 64), 256)
+        dw_part = torch.empty((num_progs, N), device=z.device, dtype=torch.float32)
+
+        _add_rmsnorm_bwd_kernel[(num_progs,)](
+            z, w, dy_2d, dz_2d, rstd, dx, dw_part,
+            z.stride(0), dy_2d.stride(0), dz_2d.stride(0), dx.stride(0), dw_part.stride(0),
+            M, N,
+            HAS_DZ=has_dz,
+            BLOCK_N=block_n,
+            num_warps=num_warps,
+        )
+        dx_out = dx.view(orig_shape)
+        dw = dw_part.sum(dim=0).to(w.dtype)
+        # Same gradient flows into both x and residual since z = x + residual
+        return dx_out, dx_out, dw, None
+
+
+def fast_add_rmsnorm(
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    weight: torch.Tensor,
+    eps: float = 1e-6,
+    use_triton: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Fused ``z = x + residual; y = RMSNorm(z, weight, eps)`` returning ``(y, z)``.
+
+    Eliminates 1 full HBM round-trip per Transformer residual boundary (there
+    are ``2 * num_layers`` boundaries per forward/backward pass).
+    """
+    if can_use_triton(x, enabled=use_triton) and x.shape[-1] <= 65536:
+        return _FusedAddRMSNormFn.apply(x, residual, weight, eps)
+    z = x + residual
+    return _rmsnorm_eager(z, weight, eps), z

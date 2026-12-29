@@ -23,6 +23,8 @@ Returns the fastest preset whose estimated peak fits within 90% of `vram_budget_
 ## Low-Level Kernels (`fastsft.kernels`)
 
 - `fast_rmsnorm(x, weight, eps=1e-6, use_triton=True) -> Tensor`
+- `fast_add_rmsnorm(x, residual, weight, eps=1e-6, use_triton=True) -> tuple[Tensor, Tensor]`
+  - Returns `(y, z)` where `z = x + residual` and `y = RMSNorm(z, weight, eps)`.
 - `fast_layernorm(x, weight, bias=None, eps=1e-5, use_triton=True) -> Tensor`
 - `fast_swiglu(gate, up, mode="fused_recompute", use_triton=True) -> Tensor`
   - `mode`: `"fused_recompute" | "fused_cache" | "eager"`
