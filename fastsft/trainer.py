@@ -13,6 +13,7 @@ import torch
 import torch.nn as nn
 
 from fastsft.config import TradeoffConfig
+from fastsft.distributed import DistributedConfig, is_main_process, no_sync_context, wrap_model_distributed
 from fastsft.kernels.cross_entropy import fast_cross_entropy, fast_linear_cross_entropy
 from fastsft.models import ModelSpec, PatchReport, get_lm_head_weight, patch_model
 
@@ -118,22 +119,28 @@ class SFTTrainer:
         spec: ModelSpec | None = None,
         patch: bool = True,
         optimizer: torch.optim.Optimizer | None = None,
+        distributed: DistributedConfig | None = None,
     ) -> None:
         self.tradeoff = tradeoff
         self.train_cfg = train_cfg
         self.spec = spec or ModelSpec()
+        self.dist_cfg = distributed or DistributedConfig()
         self.patch_report: PatchReport | None = None
 
         if patch:
             model, self.patch_report = patch_model(model, tradeoff, spec=self.spec)
+        if self.dist_cfg.strategy != "none":
+            model = wrap_model_distributed(model, self.dist_cfg, spec=self.spec)
         self.model = model
         self.optimizer = optimizer or _build_optimizer(model, tradeoff, train_cfg)
         self.amp_dtype = _amp_dtype(tradeoff.mixed_precision)
         self.use_scaler = tradeoff.mixed_precision == "fp16" and next(model.parameters()).is_cuda
         self.scaler = torch.amp.GradScaler("cuda", enabled=self.use_scaler)
 
-        self._hidden_fn = self.spec.hidden_forward or getattr(self.model, "forward_hidden", None)
-        self._lm_head_w = get_lm_head_weight(self.model, self.spec)
+        # Unwrap DDP/FSDP handle cleanly when checking custom hidden_forward / lm_head
+        self._raw_model = model.module if hasattr(model, "module") else model
+        self._hidden_fn = self.spec.hidden_forward or getattr(self._raw_model, "forward_hidden", None)
+        self._lm_head_w = get_lm_head_weight(self._raw_model, self.spec)
 
     def _compute_loss(self, batch: dict[str, torch.Tensor]) -> torch.Tensor:
         input_ids = batch["input_ids"]
@@ -200,7 +207,7 @@ class SFTTrainer:
             torch.cuda.reset_peak_memory_stats(device)
 
         log_path: Path | None = None
-        if self.train_cfg.output_dir:
+        if self.train_cfg.output_dir and is_main_process():
             out_dir = Path(self.train_cfg.output_dir)
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / "tradeoff_config.json").write_text(json.dumps(self.tradeoff.to_dict(), indent=2))
@@ -229,16 +236,18 @@ class SFTTrainer:
                 pg["lr"] = lr
 
             step_loss = 0.0
-            for _ in range(self.train_cfg.grad_accum_steps):
+            for micro_idx in range(self.train_cfg.grad_accum_steps):
+                is_last = micro_idx == self.train_cfg.grad_accum_steps - 1
                 batch = self._to_device(_next_batch(), device)
                 total_tokens += int(batch["input_ids"].numel())
-                with torch.amp.autocast(
-                    device_type=device.type,
-                    dtype=self.amp_dtype,
-                    enabled=(is_cuda and self.amp_dtype is not None),
-                ):
-                    loss = self._compute_loss(batch) / self.train_cfg.grad_accum_steps
-                self.scaler.scale(loss).backward()
+                with no_sync_context(self.model, should_sync=is_last):
+                    with torch.amp.autocast(
+                        device_type=device.type,
+                        dtype=self.amp_dtype,
+                        enabled=(is_cuda and self.amp_dtype is not None),
+                    ):
+                        loss = self._compute_loss(batch) / self.train_cfg.grad_accum_steps
+                    self.scaler.scale(loss).backward()
                 step_loss += float(loss.detach().item())
 
             if self.train_cfg.max_grad_norm > 0:
@@ -253,12 +262,12 @@ class SFTTrainer:
             self.optimizer.zero_grad(set_to_none=True)
             losses.append(step_loss)
 
-            if log_path is not None:
+            if log_path is not None and is_main_process():
                 rec = {"step": step + 1, "loss": round(step_loss, 5), "lr": lr}
                 with open(log_path, "a", encoding="utf-8") as f:
                     f.write(json.dumps(rec) + "\n")
 
-            if (step + 1) % self.train_cfg.log_every == 0 or step == 0:
+            if is_main_process() and ((step + 1) % self.train_cfg.log_every == 0 or step == 0):
                 elapsed = time.perf_counter() - t0
                 tps = total_tokens / max(elapsed, 1e-6)
                 vram = (torch.cuda.max_memory_allocated(device) / (1024 ** 3)) if is_cuda else 0.0
@@ -272,7 +281,7 @@ class SFTTrainer:
         elapsed = time.perf_counter() - t0
         peak_gb = (torch.cuda.max_memory_allocated(device) / (1024 ** 3)) if is_cuda else 0.0
 
-        if self.train_cfg.output_dir:
+        if self.train_cfg.output_dir and is_main_process():
             self.save_checkpoint(Path(self.train_cfg.output_dir) / "checkpoint_final.pt")
 
         return TrainResult(
@@ -290,9 +299,10 @@ class SFTTrainer:
         """Save trainable parameters (LoRA adapters or full weights) to disk."""
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
+        raw = self.model.module if hasattr(self.model, "module") else self.model
         if self.train_cfg.save_adapter_only and self.tradeoff.lora_r > 0:
-            state = {k: v.cpu() for k, v in self.model.state_dict().items() if "lora_A" in k or "lora_B" in k}
+            state = {k: v.cpu() for k, v in raw.state_dict().items() if "lora_A" in k or "lora_B" in k}
         else:
-            state = {k: v.cpu() for k, v in self.model.state_dict().items()}
+            state = {k: v.cpu() for k, v in raw.state_dict().items()}
         torch.save({"state_dict": state, "tradeoff": self.tradeoff.to_dict()}, target)
         return target

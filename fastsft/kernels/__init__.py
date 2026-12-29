@@ -25,6 +25,10 @@ from fastsft.kernels.layernorm import fast_layernorm  # noqa: E402
 from fastsft.kernels.swiglu import fast_swiglu  # noqa: E402
 from fastsft.kernels.geglu import fast_geglu  # noqa: E402
 from fastsft.kernels.rope import fast_rope  # noqa: E402
+from fastsft.kernels.flash_varlen import (  # noqa: E402
+    doc_ids_to_cu_seqlens,
+    fast_flash_varlen_attn,
+)
 from fastsft.kernels.cross_entropy import (  # noqa: E402
     fast_cross_entropy,
     fast_linear_cross_entropy,
@@ -39,6 +43,8 @@ __all__ = [
     "fast_swiglu",
     "fast_geglu",
     "fast_rope",
+    "fast_flash_varlen_attn",
+    "doc_ids_to_cu_seqlens",
     "fast_cross_entropy",
     "fast_linear_cross_entropy",
     "FusedLoRALinear",

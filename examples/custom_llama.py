@@ -13,6 +13,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from fastsft.data import build_packed_causal_mask
+from fastsft.kernels.flash_varlen import doc_ids_to_cu_seqlens, fast_flash_varlen_attn
 from fastsft.kernels.rope import fast_rope
 
 
@@ -29,6 +30,7 @@ class CustomLMConfig:
     rope_theta: float = 10000.0
     use_fast_rope: bool = False
     rope_inplace: bool = False
+    use_flash_varlen: bool = False
 
 
 class RMSNorm(nn.Module):
@@ -79,6 +81,7 @@ class GroupedQueryAttention(nn.Module):
         self.head_dim = cfg.hidden_size // cfg.num_heads
         self.use_fast_rope = cfg.use_fast_rope
         self.rope_inplace = cfg.rope_inplace
+        self.use_flash_varlen = cfg.use_flash_varlen
 
         self.q_proj = nn.Linear(cfg.hidden_size, self.n_heads * self.head_dim, bias=False)
         self.k_proj = nn.Linear(cfg.hidden_size, self.n_kv_heads * self.head_dim, bias=False)
@@ -92,6 +95,8 @@ class GroupedQueryAttention(nn.Module):
         sin: torch.Tensor,
         attn_mask: torch.Tensor | None = None,
         position_ids: torch.Tensor | None = None,
+        cu_seqlens: torch.Tensor | None = None,
+        max_seqlen: int | None = None,
     ) -> torch.Tensor:
         B, S, _ = x.shape
         q = self.q_proj(x).view(B, S, self.n_heads, self.head_dim).transpose(1, 2)
@@ -99,8 +104,7 @@ class GroupedQueryAttention(nn.Module):
         v = self.v_proj(x).view(B, S, self.n_kv_heads, self.head_dim).transpose(1, 2)
 
         if position_ids is not None:
-            # Per-document reset RoPE positions (supports packed sequences cleanly)
-            cos_p = cos[position_ids].unsqueeze(1).to(q.dtype)  # (B, 1, S, D/2)
+            cos_p = cos[position_ids].unsqueeze(1).to(q.dtype)
             sin_p = sin[position_ids].unsqueeze(1).to(q.dtype)
             cos_full = torch.cat((cos_p, cos_p), dim=-1)
             sin_full = torch.cat((sin_p, sin_p), dim=-1)
@@ -109,6 +113,13 @@ class GroupedQueryAttention(nn.Module):
             k = k * cos_full + torch.cat((-k[..., d:], k[..., :d]), dim=-1) * sin_full
         else:
             q, k = fast_rope(q, k, cos, sin, inplace=self.rope_inplace, use_triton=self.use_fast_rope)
+
+        if self.use_flash_varlen and cu_seqlens is not None and B == 1:
+            qt = q.squeeze(0).transpose(0, 1)  # (S, H_q, D)
+            kt = k.squeeze(0).transpose(0, 1)
+            vt = v.squeeze(0).transpose(0, 1)
+            ot = fast_flash_varlen_attn(qt, kt, vt, cu_seqlens, max_seqlen=max_seqlen, causal=True)
+            return self.o_proj(ot.contiguous().view(B, S, -1))
 
         if self.n_kv_heads != self.n_heads:
             rep = self.n_heads // self.n_kv_heads
@@ -137,8 +148,14 @@ class DecoderBlock(nn.Module):
         sin: torch.Tensor,
         attn_mask: torch.Tensor | None = None,
         position_ids: torch.Tensor | None = None,
+        cu_seqlens: torch.Tensor | None = None,
+        max_seqlen: int | None = None,
     ) -> torch.Tensor:
-        x = x + self.attn(self.input_norm(x), cos, sin, attn_mask=attn_mask, position_ids=position_ids)
+        x = x + self.attn(
+            self.input_norm(x), cos, sin,
+            attn_mask=attn_mask, position_ids=position_ids,
+            cu_seqlens=cu_seqlens, max_seqlen=max_seqlen,
+        )
         x = x + self.mlp(self.post_attn_norm(x))
         return x
 
@@ -165,9 +182,15 @@ class CustomDecoderLM(nn.Module):
         h = self.embed(input_ids)
         max_pos = int(position_ids.max().item()) + 1 if position_ids is not None else input_ids.shape[1]
         cos, sin = self.rope.get(max(max_pos, input_ids.shape[1]), h.dtype)
-        attn_mask = build_packed_causal_mask(doc_ids) if doc_ids is not None else None
+        cu_seqlens, max_seqlen = (None, None)
+        attn_mask = None
+        if doc_ids is not None:
+            if self.cfg.use_flash_varlen and input_ids.shape[0] == 1:
+                cu_seqlens, max_seqlen = doc_ids_to_cu_seqlens(doc_ids)
+            else:
+                attn_mask = build_packed_causal_mask(doc_ids)
         for layer in self.layers:
-            h = layer(h, cos, sin, attn_mask=attn_mask, position_ids=position_ids)
+            h = layer(h, cos, sin, attn_mask=attn_mask, position_ids=position_ids, cu_seqlens=cu_seqlens, max_seqlen=max_seqlen)
         return self.norm(h)
 
     def forward(

@@ -9,7 +9,8 @@ A **model-agnostic**, **Triton-kernel-accelerated** supervised fine-tuning (SFT)
 
 ## Highlights
 
-- **Custom fused Triton kernels (forward + backward):** `RMSNorm`, `LayerNorm`, `SwiGLU`, `GeGLU` (recompute vs cache), GQA-aware `RoPE` (optional in-place), online-softmax `Cross-Entropy` (with `inplace=True`, `softcap`, and `label_smoothing`), chunked `Linear + Cross-Entropy`, and analytic-backward `FusedLoRALinear` (standard & `bitsandbytes` NF4/INT8).
+- **Custom fused Triton kernels (forward + backward):** `RMSNorm`, `LayerNorm`, `SwiGLU`, `GeGLU` (recompute vs cache), GQA-aware `RoPE` (optional in-place), **`FlashAttention-2 Varlen`** (zero-atomic GQA packed attention), online-softmax `Cross-Entropy` (with `inplace=True`, `softcap`, and `label_smoothing`), chunked `Linear + Cross-Entropy`, and analytic-backward `FusedLoRALinear` (standard & `bitsandbytes` NF4/INT8).
+- **Multi-GPU DDP / FSDP wrapper:** Optional `DistributedConfig` (`strategy="ddp" | "fsdp"`) with `no_sync()` gradient accumulation, decoder-layer auto-wrap policy, `MixedPrecision`, optional `CPUOffload`, and rank-0-only checkpointing/logging.
 - **Leak-free sequence packing:** `SequencePacker` emits `doc_ids` and reset `position_ids` paired with `build_packed_causal_mask()` so packed documents never attend across boundaries.
 - **Near-Unsloth kernel performance:** Measured on an **RTX 5050 Laptop 8 GB (`sm_120`, Triton `3.8.0`, PyTorch `2.14.1+cu132`)**, hitting **`1.00x` Unsloth speed on wide RMSNorm (`20.5x` vs PyTorch eager)**, **`0.99x` on 32k-vocab Cross-Entropy**, and **`0.92x` on 152k-vocab Cross-Entropy (`3.156 ms`, `9.6x` faster than eager) with HALF of Unsloth's peak VRAM (`296.8 MB` vs `593.5 MB`)** via `inplace=True`!
 - **Up to `5.42x` less training VRAM** with explicit presets (`max_speed`, `balanced`, `low_vram`, `extreme_vram`) plus individual knob overrides and an analytical `estimate_memory()` / `recommend_profile()` planner.
@@ -36,6 +37,9 @@ A **model-agnostic**, **Triton-kernel-accelerated** supervised fine-tuning (SFT)
 | **SwiGLU** (`recompute`) | `4x1024x8960` | `5.172 ms` | **`2.196 ms`** | **`2.36x`** | `490.0 MB` | **`420.0 MB` (`-14.3%`)** |
 | **RoPE** (GQA joint Q+K) | `4x(12/2)x1024x128` | `1.593 ms` | **`0.438 ms`** | **`3.64x`** | `86.5 MB` | **`70.3 MB` (`-18.7%`)** |
 | **RoPE** (GQA joint Q+K) | `4x(32/8)x512x128` | `2.549 ms` | **`0.659 ms`** | **`3.87x`** | `120.3 MB` | **`100.1 MB` (`-16.8%`)** |
+| **GeGLU** (`recompute`) | `4x1024x8960` | `3.793 ms` | **`1.738 ms`** | **`2.18x`** | `510.0 MB` | **`440.0 MB` (`-13.7%`)** |
+| **LayerNorm** (`w+b`) | `4x1024x2048` | `0.696 ms` | **`0.328 ms`** | **`2.12x`** | `294.0 MB` | `295.3 MB` |
+| **FlashVarlen** (`4` docs, GQA) | `2048x(16/4)x128` | `2.151 ms` | **`1.777 ms`** | **`1.21x`** | `78.2 MB` | **`76.1 MB`** |
 | **Linear+CE** (`chunk=256`) | `2048x1536x151936` | `329.79 ms` | **`333.91 ms`** (`fast`) | `0.99x` | `5,268.3 MB` | **`1,420.3 MB` (`-73.0%`)** |
 | **Linear+CE** (`recomp`) | `2048x1536x151936` | `329.79 ms` | `405.36 ms` | `0.81x` | `5,268.3 MB` | **`1,116.6 MB` (`-78.8%`)** |
 
@@ -89,7 +93,7 @@ python benchmarks/make_charts.py
 ## Honest Notes & Next Kernel Targets
 
 - `fast_cross_entropy(..., inplace=True)` eliminates the `(B*T, V)` `dlogits` allocation completely, cutting peak VRAM to **`296.8 MB`** at `2x512x151936` (**`2x` less VRAM than Unsloth** and **`7.0x` less than PyTorch eager**) while running at **`92%`** of Unsloth's latency. Keep `inplace=False` (default on the standalone function) whenever caller code reuses `logits` after `backward()`.
-- Planned additions: FlashAttention/varlen packing kernel, GeGLU fused kernel, and multi-GPU DDP/FSDP wrapper.
+- Planned additions: multi-GPU NCCL scaling benchmarks (>1 physical GPU) and fused `RMSNorm + residual add` kernel.
 
 ## Previous Project Archive
 

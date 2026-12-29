@@ -192,4 +192,17 @@ k = \sqrt{\frac{2}{\pi}}, \quad a = 0.044715, \quad t = \tanh\!\left(k(g + a g^3
 y = \frac{1}{2} g (1 + t) \cdot u
 $$
 
-Exposes the same explicit `fused_recompute` vs `fused_cache` vs `eager` tradeoff knob as `SwiGLU`.
+Exposes the same explicit `fused_recompute` vs `fused_cache` vs `eager` tradeoff knob as `SwiGLU`. Measured on RTX 5050 (`4x1024x8960 bf16`): **`1.738 ms` vs `3.793 ms` eager (`2.18x` faster, `-13.7%` VRAM)**.
+
+---
+
+## 8. Fused FlashAttention-2 Varlen Packing (`fastsft/kernels/flash_varlen.py`)
+
+Computes exact per-document attention over packed sequences described by `cu_seqlens` `(num_docs + 1,)` with:
+
+- **Online softmax SRAM tiling:** never materializes the `(S, S)` attention matrix.
+- **Per-document causal isolation:** token `m` in document `d` attends only to `n <= m` inside `[cu_seqlens[d], cu_seqlens[d+1])`.
+- **Zero-atomic backward pass:**
+  - `dQ` kernel parallelizes over `(M-tile, doc, q_head)`.
+  - `dK/dV` kernel parallelizes over `(N-tile, doc, kv_head)` and loops over the GQA query-head group directly in registers.
+- **RTX 5050 result (`2048` packed tokens, `4` docs, GQA `16/4`, `D=128 bf16`):** **`1.777 ms` (`76.1 MB`)** vs `2.151 ms` (`78.2 MB`) PyTorch per-doc SDPA loop (**`1.21x` faster**).

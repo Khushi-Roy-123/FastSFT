@@ -13,6 +13,14 @@ from fastsft.models import (
     patch_model,
 )
 from fastsft.data import CompletionOnlyCollator, SequencePacker, build_packed_causal_mask
+from fastsft.distributed import (
+    DistributedConfig,
+    cleanup_distributed,
+    init_distributed,
+    is_main_process,
+    make_distributed_sampler,
+    wrap_model_distributed,
+)
 from fastsft.trainer import SFTTrainer, TrainConfig, TrainResult
 
 __version__ = "0.1.0"
@@ -31,6 +39,12 @@ __all__ = [
     "CompletionOnlyCollator",
     "SequencePacker",
     "build_packed_causal_mask",
+    "DistributedConfig",
+    "init_distributed",
+    "cleanup_distributed",
+    "is_main_process",
+    "make_distributed_sampler",
+    "wrap_model_distributed",
     "SFTTrainer",
     "TrainConfig",
     "TrainResult",
