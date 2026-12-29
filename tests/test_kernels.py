@@ -216,6 +216,30 @@ def test_cross_entropy_fwd_bwd_parity(inplace, softcap, label_smoothing, dtype, 
 
 
 @requires_cuda_triton
+@pytest.mark.parametrize("inplace", [False, True])
+@pytest.mark.parametrize("softcap", [0.0, 30.0])
+@pytest.mark.parametrize("label_smoothing", [0.0, 0.1])
+def test_cross_entropy_2d_chunked_large_vocab_parity(inplace, softcap, label_smoothing):
+    """Explicitly exercise the 2D-parallel chunked kernel path (V > 32768)."""
+    torch.manual_seed(21)
+    B, T, V = 2, 16, 40003  # prime vocab > 32768 tests partial last 8192 chunk
+    logits_base = torch.randn((B, T, V), device="cuda", dtype=torch.bfloat16)
+    targets = torch.randint(0, V, (B, T), device="cuda")
+    targets[:, :5] = -100
+
+    l_ref = logits_base.clone().requires_grad_(True)
+    loss_ref = fast_cross_entropy(l_ref, targets, ignore_index=-100, softcap=softcap, label_smoothing=label_smoothing, use_triton=False)
+    loss_ref.backward()
+
+    l_tri = logits_base.clone().requires_grad_(True)
+    loss_tri = fast_cross_entropy(l_tri, targets, ignore_index=-100, softcap=softcap, label_smoothing=label_smoothing, inplace=inplace, use_triton=True)
+    loss_tri.backward()
+
+    torch.testing.assert_close(loss_tri, loss_ref, atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(l_tri.grad, l_ref.grad, atol=2e-2, rtol=2e-2)
+
+
+@requires_cuda_triton
 @pytest.mark.parametrize("recompute_logits", [True, False])
 @pytest.mark.parametrize("softcap", [0.0, 30.0])
 @pytest.mark.parametrize("label_smoothing", [0.0, 0.1])

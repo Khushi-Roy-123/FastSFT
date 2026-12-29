@@ -21,6 +21,105 @@ if HAS_TRITON:
     import triton.language as tl
 
     @triton.jit
+    def _ce_chunked_2d_fwd_kernel(
+        LOGITS_ptr,
+        TARGETS_ptr,
+        CHUNK_LSE_ptr,
+        CHUNK_SUM_ptr,
+        TARGET_LOGIT_ptr,
+        stride_l: tl.constexpr,
+        V: tl.constexpr,
+        N_CHUNKS: tl.constexpr,
+        ignore_index,
+        softcap,
+        HAS_SOFTCAP: tl.constexpr,
+        HAS_SMOOTHING: tl.constexpr,
+        BLOCK_V: tl.constexpr,
+    ):
+        """2D-parallel forward: grid = (M, N_CHUNKS), eliminates serial vocab loops."""
+        row = tl.program_id(0)
+        chunk = tl.program_id(1)
+        target = tl.load(TARGETS_ptr + row)
+
+        if target == ignore_index:
+            tl.store(CHUNK_LSE_ptr + row * N_CHUNKS + chunk, -float("inf"))
+            if HAS_SMOOTHING:
+                tl.store(CHUNK_SUM_ptr + row * N_CHUNKS + chunk, 0.0)
+            if chunk == 0:
+                tl.store(TARGET_LOGIT_ptr + row, 0.0)
+            return
+
+        start = chunk * BLOCK_V
+        cols = start + tl.arange(0, BLOCK_V)
+        mask = cols < V
+        row_ptr = LOGITS_ptr + row.to(tl.int64) * stride_l
+
+        x = tl.load(row_ptr + cols, mask=mask, other=-float("inf"), eviction_policy="evict_first").to(tl.float32)
+        if HAS_SOFTCAP:
+            x = tl.where(mask, softcap * tl.extra.cuda.libdevice.tanh(x / softcap), -float("inf"))
+
+        m_c = tl.max(x, axis=0)
+        l_c = tl.sum(tl.exp(x - m_c), axis=0)
+        tl.store(CHUNK_LSE_ptr + row * N_CHUNKS + chunk, m_c + tl.log(l_c))
+
+        if HAS_SMOOTHING:
+            tl.store(CHUNK_SUM_ptr + row * N_CHUNKS + chunk, tl.sum(tl.where(mask, x, 0.0), axis=0))
+
+        if target >= start and target < start + BLOCK_V:
+            x_t = tl.load(row_ptr + target).to(tl.float32)
+            if HAS_SOFTCAP:
+                x_t = softcap * tl.extra.cuda.libdevice.tanh(x_t / softcap)
+            tl.store(TARGET_LOGIT_ptr + row, x_t)
+
+    @triton.jit
+    def _ce_chunked_2d_bwd_kernel(
+        LOGITS_ptr,
+        TARGETS_ptr,
+        LSE_ptr,
+        SCALE_ptr,
+        DX_ptr,
+        stride_l: tl.constexpr,
+        stride_dx: tl.constexpr,
+        V: tl.constexpr,
+        ignore_index,
+        softcap,
+        label_smoothing,
+        HAS_SOFTCAP: tl.constexpr,
+        HAS_SMOOTHING: tl.constexpr,
+        BLOCK_V: tl.constexpr,
+    ):
+        """2D-parallel backward: grid = (M, N_CHUNKS), writes inplace when DX_ptr == LOGITS_ptr."""
+        row = tl.program_id(0)
+        chunk = tl.program_id(1)
+        target = tl.load(TARGETS_ptr + row)
+
+        cols = chunk * BLOCK_V + tl.arange(0, BLOCK_V)
+        mask = cols < V
+        dx_row = DX_ptr + row.to(tl.int64) * stride_dx
+
+        if target == ignore_index:
+            tl.store(dx_row + cols, 0.0, mask=mask)
+            return
+
+        lse = tl.load(LSE_ptr + row).to(tl.float32)
+        scale = tl.load(SCALE_ptr).to(tl.float32)
+        l_row = LOGITS_ptr + row.to(tl.int64) * stride_l
+        one_minus_a = 1.0 - label_smoothing
+        smooth_term = label_smoothing / V
+
+        x = tl.load(l_row + cols, mask=mask, other=-float("inf"), eviction_policy="evict_first").to(tl.float32)
+        if HAS_SOFTCAP:
+            t = tl.extra.cuda.libdevice.tanh(x / softcap)
+            prob = tl.exp(softcap * t - lse)
+            base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+            grad = base * (1.0 - t * t) * scale
+        else:
+            prob = tl.exp(x - lse)
+            base = prob - tl.where(cols == target, one_minus_a, 0.0) - (smooth_term if HAS_SMOOTHING else 0.0)
+            grad = base * scale
+        tl.store(dx_row + cols, grad, mask=mask)
+
+    @triton.jit
     def _ce_fwd_kernel(
         LOGITS_ptr,
         TARGETS_ptr,
@@ -293,6 +392,45 @@ class _FusedCrossEntropyFn(torch.autograd.Function):
         valid_t = (targets_1d != ignore_index).sum().to(torch.float32)
         inv_valid = torch.where(valid_t > 0, valid_t.reciprocal(), torch.zeros_like(valid_t))
 
+        use_2d = V > 32768
+        if use_2d:
+            # 2D-parallel chunked path tuned for sm_120 (low register pressure, full SM occupancy)
+            block_v = 8192
+            num_warps = 4
+            n_chunks = triton.cdiv(V, block_v)
+            chunk_lse = torch.empty((M, n_chunks), device=logits.device, dtype=torch.float32)
+            has_smooth = label_smoothing > 0.0
+            chunk_sum = torch.empty((M, n_chunks), device=logits.device, dtype=torch.float32) if has_smooth else chunk_lse
+            target_logit = torch.empty((M,), device=logits.device, dtype=torch.float32)
+
+            _ce_chunked_2d_fwd_kernel[(M, n_chunks)](
+                logits_2d, targets_1d, chunk_lse, chunk_sum, target_logit,
+                stride_l=logits_2d.stride(0),
+                V=V,
+                N_CHUNKS=n_chunks,
+                ignore_index=ignore_index,
+                softcap=float(softcap),
+                HAS_SOFTCAP=softcap > 0.0,
+                HAS_SMOOTHING=has_smooth,
+                BLOCK_V=block_v,
+                num_warps=num_warps,
+            )
+            lse_vec = torch.logsumexp(chunk_lse, dim=1)
+            is_valid = (targets_1d != ignore_index)
+            if has_smooth:
+                total_sum = chunk_sum.sum(dim=1)
+                loss_vec = torch.where(
+                    is_valid,
+                    lse_vec - (1.0 - label_smoothing) * target_logit - (label_smoothing / V) * total_sum,
+                    torch.zeros_like(lse_vec),
+                )
+            else:
+                loss_vec = torch.where(is_valid, lse_vec - target_logit, torch.zeros_like(lse_vec))
+
+            ctx.save_for_backward(logits_2d, targets_1d, lse_vec, inv_valid)
+            ctx.meta = (True, V, n_chunks, ignore_index, float(softcap), float(label_smoothing), block_v, num_warps, True, logits.shape, inplace)
+            return loss_vec.sum() * inv_valid
+
         loss_vec = torch.empty((M,), device=logits.device, dtype=torch.float32)
         lse_vec = torch.empty((M,), device=logits.device, dtype=torch.float32)
         block_v, num_warps, single_tile = _choose_ce_config(V)
@@ -308,16 +446,32 @@ class _FusedCrossEntropyFn(torch.autograd.Function):
         )
 
         ctx.save_for_backward(logits_2d, targets_1d, lse_vec, inv_valid)
-        ctx.meta = (V, ignore_index, float(softcap), float(label_smoothing), block_v, num_warps, single_tile, logits.shape, inplace)
+        ctx.meta = (False, V, 1, ignore_index, float(softcap), float(label_smoothing), block_v, num_warps, single_tile, logits.shape, inplace)
         return loss_vec.sum() * inv_valid
 
     @staticmethod
     def backward(ctx, grad_output: torch.Tensor):
         logits_2d, targets_1d, lse_vec, inv_valid = ctx.saved_tensors
-        V, ignore_index, softcap, label_smoothing, block_v, num_warps, single_tile, orig_shape, inplace = ctx.meta
+        use_2d, V, n_chunks, ignore_index, softcap, label_smoothing, block_v, num_warps, single_tile, orig_shape, inplace = ctx.meta
         M = logits_2d.shape[0]
         scale = inv_valid * grad_output.to(torch.float32)
         dlogits = logits_2d if inplace else torch.empty_like(logits_2d)
+
+        if use_2d:
+            _ce_chunked_2d_bwd_kernel[(M, n_chunks)](
+                logits_2d, targets_1d, lse_vec, scale, dlogits,
+                stride_l=logits_2d.stride(0),
+                stride_dx=dlogits.stride(0),
+                V=V,
+                ignore_index=ignore_index,
+                softcap=softcap,
+                label_smoothing=label_smoothing,
+                HAS_SOFTCAP=softcap > 0.0,
+                HAS_SMOOTHING=label_smoothing > 0.0,
+                BLOCK_V=block_v,
+                num_warps=num_warps,
+            )
+            return dlogits.view(orig_shape), None, None, None, None, None
 
         _ce_bwd_kernel[(M,)](
             logits_2d, targets_1d, lse_vec, scale, dlogits,

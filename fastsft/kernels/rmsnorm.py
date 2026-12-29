@@ -29,27 +29,44 @@ if HAS_TRITON:
         W_ptr,
         Y_ptr,
         RSTD_ptr,
-        stride_x,
-        stride_y,
-        N,
-        eps,
+        M,
+        stride_x: tl.constexpr,
+        stride_y: tl.constexpr,
+        N: tl.constexpr,
+        eps: tl.constexpr,
+        ROWS_PER_PROG: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
-        row = tl.program_id(0)
-        X_row = X_ptr + row * stride_x
-        Y_row = Y_ptr + row * stride_y
-
+        """Multi-row persistent forward: pins W in registers across ROWS_PER_PROG rows."""
+        pid = tl.program_id(0)
         cols = tl.arange(0, BLOCK_N)
         mask = cols < N
-        x = tl.load(X_row + cols, mask=mask, other=0.0).to(tl.float32)
         w = tl.load(W_ptr + cols, mask=mask, other=0.0).to(tl.float32)
+        eps_f32 = tl.full((), eps, dtype=tl.float32)
 
-        mean_sq = tl.sum(x * x, axis=0) / N
-        rstd = tl.rsqrt(mean_sq + eps)
-        tl.store(RSTD_ptr + row, rstd)
+        row_start = pid * ROWS_PER_PROG
+        row_end = tl.minimum(row_start + ROWS_PER_PROG, M)
+        for row in range(row_start, row_end):
+            x = tl.load(X_ptr + row * stride_x + cols, mask=mask, other=0.0).to(tl.float32)
+            mean_sq = tl.sum(x * x, axis=0) / N
+            rstd = tl.math.rsqrt(mean_sq + eps_f32)
+            tl.store(RSTD_ptr + row, rstd)
+            tl.store(Y_ptr + row * stride_y + cols, x * rstd * w, mask=mask)
 
-        y = x * rstd * w
-        tl.store(Y_row + cols, y, mask=mask)
+    @triton.jit
+    def _sum_dw_partials_kernel(
+        PART_ptr,
+        OUT_ptr,
+        num_progs: tl.constexpr,
+        N: tl.constexpr,
+        BLOCK_N: tl.constexpr,
+    ):
+        cols = tl.program_id(0) * BLOCK_N + tl.arange(0, BLOCK_N)
+        mask = cols < N
+        acc = tl.zeros((BLOCK_N,), dtype=tl.float32)
+        for p in range(0, num_progs):
+            acc += tl.load(PART_ptr + p * N + cols, mask=mask, other=0.0)
+        tl.store(OUT_ptr + cols, acc, mask=mask)
 
     @triton.jit
     def _rmsnorm_bwd_kernel(
@@ -59,12 +76,12 @@ if HAS_TRITON:
         RSTD_ptr,
         DX_ptr,
         DW_PART_ptr,
-        stride_x,
-        stride_dy,
-        stride_dx,
-        stride_dw,
         M,
-        N,
+        stride_x: tl.constexpr,
+        stride_dy: tl.constexpr,
+        stride_dx: tl.constexpr,
+        stride_dw: tl.constexpr,
+        N: tl.constexpr,
         BLOCK_N: tl.constexpr,
     ):
         pid = tl.program_id(0)
@@ -176,7 +193,7 @@ def _rmsnorm_eager(x: torch.Tensor, weight: torch.Tensor, eps: float) -> torch.T
 
 def _choose_block(n: int) -> tuple[int, int]:
     block = triton.next_power_of_2(n)
-    if block <= 1024:
+    if block <= 2048:
         num_warps = 4
     elif block <= 4096:
         num_warps = 8
@@ -198,15 +215,19 @@ class _FusedRMSNormFn(torch.autograd.Function):
         rstd = torch.empty((M,), device=x.device, dtype=torch.float32)
 
         block_n, num_warps = _choose_block(N)
-        _rmsnorm_fwd_kernel[(M,)](
+        rows_per_prog = 4 if (block_n <= 2048 and M >= 512) else 1
+        grid = (triton.cdiv(M, rows_per_prog),)
+        _rmsnorm_fwd_kernel[grid](
             x_2d,
             w,
             y,
             rstd,
-            x_2d.stride(0),
-            y.stride(0),
-            N,
-            eps,
+            M,
+            stride_x=x_2d.stride(0),
+            stride_y=y.stride(0),
+            N=N,
+            eps=eps,
+            ROWS_PER_PROG=rows_per_prog,
             BLOCK_N=block_n,
             num_warps=num_warps,
         )
@@ -224,9 +245,8 @@ class _FusedRMSNormFn(torch.autograd.Function):
         dy_2d = dy.contiguous().view(M, N)
         dx = torch.empty_like(x_2d)
 
-        # Deterministic 2-stage weight-gradient reduction avoids atomic contention
         sms = torch.cuda.get_device_properties(x_2d.device).multi_processor_count
-        num_progs = min(M, max(sms * 4, 64), 256)
+        num_progs = min(M, max(sms * 2, 32), 128)
         dw_part = torch.empty((num_progs, N), device=x_2d.device, dtype=torch.float32)
 
         _rmsnorm_bwd_kernel[(num_progs,)](
@@ -236,16 +256,20 @@ class _FusedRMSNormFn(torch.autograd.Function):
             rstd,
             dx,
             dw_part,
-            x_2d.stride(0),
-            dy_2d.stride(0),
-            dx.stride(0),
-            dw_part.stride(0),
             M,
-            N,
+            stride_x=x_2d.stride(0),
+            stride_dy=dy_2d.stride(0),
+            stride_dx=dx.stride(0),
+            stride_dw=dw_part.stride(0),
+            N=N,
             BLOCK_N=ctx.block_n,
             num_warps=ctx.num_warps,
         )
-        dw = dw_part.sum(dim=0).to(w.dtype)
+        dw = torch.empty((N,), device=x_2d.device, dtype=w.dtype)
+        sum_block = min(1024, triton.next_power_of_2(N))
+        _sum_dw_partials_kernel[(triton.cdiv(N, sum_block),)](
+            dw_part, dw, num_progs=num_progs, N=N, BLOCK_N=sum_block, num_warps=4
+        )
         return dx.view(ctx.orig_shape), dw, None
 
 
