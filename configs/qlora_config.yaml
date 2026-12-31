@@ -4,10 +4,10 @@
 run:
   name_prefix: "full_qlora"
   # Each run writes to outputs/runs/<name_prefix>_<YYYYMMDD_HHMMSS>/ so old results are never overwritten.
-  outputs_root: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/outputs/runs"
+  outputs_root: "outputs/runs"
 
 model:
-  name_or_path: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/models/Qwen2.5-1.5B"
+  name_or_path: "models/Qwen2.5-1.5B"
   max_seq_length: 2048
   dtype: null          # Auto-detect (bfloat16 on RTX 5050 / Blackwell)
   load_in_4bit: true   # 4-bit NF4 QLoRA via Unsloth / bitsandbytes
@@ -35,9 +35,9 @@ data:
   # train_50k.parquet is a STRICT STRATIFIED SUBSET of train.parquet (NOT an independent split).
   # Never evaluate on train.parquet after training on train_50k.parquet.
   # Switch train_file to train.parquet for full-dataset training.
-  train_file: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/train_50k.parquet"
-  val_file: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/val.parquet"
-  test_file: "/home/khushi/Desktop/Qwen2.5 1.5B sft on math/data/sft/test.parquet"
+  train_file: "data/sft/train_50k.parquet"
+  val_file: "data/sft/val.parquet"
+  test_file: "data/sft/test.parquet"
   prompt_column: "prompt"
   response_column: "response"
   completion_only_loss: true

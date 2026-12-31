@@ -33,14 +33,19 @@ from mathllm.sft_utils import (
 DEFAULT_CONFIG = PROJECT_DIR / "configs" / "qlora_pilot_8gb.yaml"
 
 
+def _resolve_path(raw: str | Path) -> Path:
+    path = Path(raw)
+    return path if path.is_absolute() else PROJECT_DIR / path
+
+
 def verify_dry_run(cfg: dict) -> int:
     import pyarrow.parquet as pq
 
-    ok_m, m_issues = validate_local_model_dir(Path(cfg["model"]["name_or_path"]))
+    ok_m, m_issues = validate_local_model_dir(_resolve_path(cfg["model"]["name_or_path"]))
     print(f"Model check: {'PASS' if ok_m else 'FAIL'} {m_issues}")
     ok_d = True
     for k in ("train_file", "val_file", "test_file"):
-        p = Path(cfg["data"][k])
+        p = _resolve_path(cfg["data"][k])
         if not p.exists():
             print(f"  MISSING {k}: {p}")
             ok_d = False
@@ -75,7 +80,7 @@ def main() -> None:
         raise SystemExit(verify_dry_run(cfg))
 
     m_cfg, l_cfg, d_cfg, t_cfg, s_cfg = cfg["model"], cfg["lora"], cfg["data"], cfg["training"], cfg["saving"]
-    model_path = Path(m_cfg["name_or_path"])
+    model_path = _resolve_path(m_cfg["name_or_path"])
     ok_m, issues = validate_local_model_dir(model_path)
     if not ok_m:
         raise RuntimeError(f"Model validation failed: {issues}")
@@ -89,7 +94,11 @@ def main() -> None:
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU required.")
 
-    run_dir = make_run_dir(Path(cfg.get("run", {}).get("outputs_root", PROJECT_DIR / "outputs" / "runs")), cfg.get("run", {}).get("name_prefix", "qlora"), args.run_name)
+    run_dir = make_run_dir(
+        _resolve_path(cfg.get("run", {}).get("outputs_root", PROJECT_DIR / "outputs" / "runs")),
+        cfg.get("run", {}).get("name_prefix", "qlora"),
+        args.run_name,
+    )
     max_seq = int(m_cfg["max_seq_length"])
     model, tokenizer = FastLanguageModel.from_pretrained(
         model_name=str(model_path), max_seq_length=max_seq, dtype=m_cfg.get("dtype"),
@@ -107,7 +116,7 @@ def main() -> None:
     )
     model.print_trainable_parameters()
 
-    train_p, val_p = Path(d_cfg["train_file"]), Path(d_cfg["val_file"])
+    train_p, val_p = _resolve_path(d_cfg["train_file"]), _resolve_path(d_cfg["val_file"])
     ds = load_dataset("parquet", data_files={"train": str(train_p), "validation": str(val_p)})
     tok = ds.map(
         tokenize_and_filter_completion_only, batched=True, remove_columns=ds["train"].column_names,

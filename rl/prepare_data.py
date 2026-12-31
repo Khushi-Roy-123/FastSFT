@@ -9,6 +9,8 @@ from pathlib import Path
 import pandas as pd
 from transformers import AutoTokenizer
 
+from mathllm.math_text import norm_math_safe
+
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 
 # Mix skewed toward medium difficulty where 1.5B SFT gets mixed rollout rewards (best GRPO signal)
@@ -38,16 +40,16 @@ def build_rl_dataset(
     )
     excluded = set()
     for name in ("train_50k.parquet", "val.parquet", "test.parquet"):
-        excluded.update(pd.read_parquet(sft_dir / name, columns=["problem"])["problem"])
+        excluded.update(norm_math_safe(p) for p in pd.read_parquet(sft_dir / name, columns=["problem"])["problem"])
 
     excluded_prompts = set()
     for rl_path in exclude_rl or []:
-        excluded_prompts.update(pd.read_parquet(rl_path, columns=["prompt"])["prompt"])
+        excluded_prompts.update(norm_math_safe(p) for p in pd.read_parquet(rl_path, columns=["prompt"])["prompt"])
 
-    # Keep only unseen, boxed, non-omitted, non-MCQ problems
-    df = train[~train["problem"].isin(excluded)]
+    # Keep only unseen, boxed, non-omitted, non-MCQ problems (normalized to catch formatting dups)
+    df = train[~train["problem"].map(norm_math_safe).isin(excluded)]
     if excluded_prompts:
-        df = df[~df["prompt"].isin(excluded_prompts)]
+        df = df[~df["prompt"].map(norm_math_safe).isin(excluded_prompts)]
     df = df[(df["answer_type"] == "boxed") & df["final_answer"].notna()].copy()
     df = df[~df["solution"].str.contains("Explanation is omitted", case=False, na=False)]
     df = df[~df["final_answer"].str.strip().str.fullmatch(r"\\text\{[A-E]\}|[A-E]", na=False)]

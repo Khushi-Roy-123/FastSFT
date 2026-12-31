@@ -4,6 +4,7 @@ import unsloth  # must be imported before trl/transformers/peft
 
 import argparse
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -15,7 +16,14 @@ from trl import GRPOConfig, GRPOTrainer
 from unsloth import FastLanguageModel
 
 from mathllm import PROJECT_DIR
+from mathllm.math_text import file_sha256
+from mathllm.sft_utils import collect_package_versions, make_run_dir, persist_run_artifacts
 from rl.rewards import correctness_reward, format_reward
+
+
+def _resolve_path(raw: str | Path) -> Path:
+    path = Path(raw)
+    return path if path.is_absolute() else PROJECT_DIR / path
 
 
 def main() -> None:
@@ -32,22 +40,47 @@ def main() -> None:
     if args.sft_adapter is not None:
         cfg["sft_adapter"] = args.sft_adapter
 
-    out_dir = PROJECT_DIR / cfg["outputs_root"] / args.run_name
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if float(cfg["beta"]) == 0.0:
+        print(
+            "WARNING: beta=0.0 disables KL regularization (PEFT disable_adapter() reverts to raw base, "
+            "not SFT). Watch for policy drift on held-out eval sets."
+        )
+
+    outputs_root = _resolve_path(cfg["outputs_root"])
+    train_data_path = _resolve_path(cfg["train_data"])
+    base_model_path = _resolve_path(cfg["base_model"])
+    adapter_path = _resolve_path(cfg["sft_adapter"])
+
+    out_dir = make_run_dir(outputs_root, "grpo", args.run_name)
     (out_dir / "resolved_config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False))
 
-    df = pd.read_parquet(PROJECT_DIR / cfg["train_data"])
+    df = pd.read_parquet(train_data_path)
     train_ds = Dataset.from_pandas(df[["prompt", "answer", "source"]], preserve_index=False)
 
+    (out_dir / "run_manifest.json").write_text(
+        json.dumps(
+            {
+                "run_dir": str(out_dir),
+                "created_at_utc": datetime.now(timezone.utc).isoformat(),
+                "base_model": str(base_model_path),
+                "sft_adapter": str(adapter_path),
+                "train_data": str(train_data_path),
+                "train_data_sha256": file_sha256(train_data_path),
+                "num_train_prompts": len(train_ds),
+                "packages": collect_package_versions(),
+            },
+            indent=2,
+        )
+    )
+
     model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name=str(PROJECT_DIR / cfg["base_model"]),
+        model_name=str(base_model_path),
         max_seq_length=cfg["max_seq_length"],
         load_in_4bit=True,
         dtype=None,
     )
     tokenizer.padding_side = "left"
 
-    adapter_path = PROJECT_DIR / cfg["sft_adapter"]
     model = PeftModel.from_pretrained(model, str(adapter_path), is_trainable=True)
     model.print_trainable_parameters()
 
@@ -86,18 +119,34 @@ def main() -> None:
         args=grpo_args,
         train_dataset=train_ds,
     )
-    result = trainer.train()
+    torch.cuda.reset_peak_memory_stats()
+    persist_run_artifacts(out_dir, status="running")
+    result, err = None, None
+    try:
+        result = trainer.train()
+    except BaseException as exc:
+        err = exc
+        raise
+    finally:
+        peak = {
+            "max_memory_allocated_gb": round(torch.cuda.max_memory_allocated() / 1e9, 3),
+            "max_memory_reserved_gb": round(torch.cuda.max_memory_reserved() / 1e9, 3),
+        }
+        metrics = {**result.metrics, "peak_vram_allocated_gb": peak["max_memory_allocated_gb"],
+                   "peak_vram_reserved_gb": peak["max_memory_reserved_gb"]} if result else None
+        persist_run_artifacts(
+            out_dir,
+            status="failed" if err else "training_finished_saving",
+            peak_mem=peak,
+            log_history=list(trainer.state.log_history),
+            train_metrics=metrics,
+            error=err,
+        )
 
     final_dir = out_dir / "final_adapter"
     model.save_pretrained(str(final_dir))
     tokenizer.save_pretrained(str(final_dir))
-
-    metrics = {
-        **result.metrics,
-        "peak_vram_allocated_gb": round(torch.cuda.max_memory_allocated() / 1e9, 3),
-        "peak_vram_reserved_gb": round(torch.cuda.max_memory_reserved() / 1e9, 3),
-    }
-    (out_dir / "train_metrics.json").write_text(json.dumps(metrics, indent=2))
+    persist_run_artifacts(out_dir, status="completed")
     print(f"Done! Adapter saved to {final_dir}")
     print(json.dumps(metrics, indent=2))
 

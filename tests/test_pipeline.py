@@ -451,6 +451,12 @@ def test_pilot_config_group_by_length_disabled_and_approved_values():
     assert cfg["data"]["drop_overlength"] is True
 
 
+def test_active_configs_use_portable_relative_paths():
+    for name in ("qlora_config.yaml", "qlora_pilot_8gb.yaml", "dora_8gb.yaml", "grpo_8gb.yaml", "grpo_r2_8gb.yaml"):
+        text = (PROJECT_DIR / "configs" / name).read_text(encoding="utf-8")
+        assert "/home/" not in text, f"Found hardcoded absolute path in configs/{name}"
+
+
 def test_documented_dataset_edge_cases():
     # These tests document current v2 dataset behavior without modifying existing artifacts:
     # 1. Literal \boxed{None} is currently treated as invalid

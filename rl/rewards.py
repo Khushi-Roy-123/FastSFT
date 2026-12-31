@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from mathllm.math_text import answers_equivalent_normalized, extract_last_valid_boxed
 
-_CACHE: dict[tuple[str, str], bool] = {}
+
+@lru_cache(maxsize=8192)
+def _equiv_cached(pred: str, gold: str) -> bool:
+    return bool(answers_equivalent_normalized(pred, gold))
 
 
 def _extract_text(completion) -> str:
@@ -21,7 +26,7 @@ def correctness_reward(completions, answer, **kwargs) -> list[float]:
     rewards = []
     for comp, gold in zip(completions, answer):
         pred, _ = extract_last_valid_boxed(_extract_text(comp))
-        ok = bool(pred and gold and answers_equivalent_normalized(pred, str(gold), cache=_CACHE))
+        ok = bool(pred and gold and _equiv_cached(pred, str(gold)))
         rewards.append(1.0 if ok else 0.0)
     return rewards
 

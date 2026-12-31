@@ -4,7 +4,7 @@
 [![GPU RTX 5050 8GB](https://img.shields.io/badge/GPU-RTX%205050%208%20GB-4e8c6f?style=flat-square)](#hardware-and-vram-benchmarks)
 [![MATH-500 44.2%](https://img.shields.io/badge/MATH--500-44.2%25%20(2.17x%20Base)-3b6ea5?style=flat-square)](#math-500-n--500-zero-overlap-with-train_50k)
 [![GSM8K 66.3%](https://img.shields.io/badge/GSM8K-66.3%25%20(3.04x%20Base)-4e8c6f?style=flat-square)](#additional-evaluations)
-[![Tests 27 passed](https://img.shields.io/badge/pytest-27%20passed-4e8c6f?style=flat-square)](tests/)
+[![Tests 29 passed](https://img.shields.io/badge/pytest-29%20passed-4e8c6f?style=flat-square)](tests/)
 
 End-to-end **post-training (QLoRA SFT + GRPO RLVR + DoRA/QDoRA)** and **quantized inference benchmarking** for `Qwen/Qwen2.5-1.5B` (base), executed entirely on a single **NVIDIA GeForce RTX 5050 Laptop GPU (8 GB VRAM, 35 W)** using `project-numina/NuminaMath-CoT`.
 
@@ -31,10 +31,12 @@ End-to-end **post-training (QLoRA SFT + GRPO RLVR + DoRA/QDoRA)** and **quantize
 |---|---:|---:|---:|
 | **`MATH-500` (Normalized)** | `20.4%` (102/500) | **`44.2%`** (221/500, `bf16` merged) | **`+23.8 pp` (`2.17x`)** |
 | **`MATH-500` (Strict)** | `19.8%` (99/500) | **`42.2%`** (211/500, `bf16` merged) | **`+22.4 pp` (`2.13x`)** |
-| **`GSM8K test` (Normalized)** | `21.8%` (288/1319) | **`66.3%`** (875/1319, `nf4+LoRA`) | **`+44.5 pp` (`3.04x`)** |
-| **`GSM8K` `\boxed{}` Format Rate** | `36.2%` | **`98.3%`** | **`+62.1 pp`** |
+| **`GSM8K test` (Normalized)** | `21.8%` (288/1319) | **`66.3%`** (875/1319, `nf4+LoRA`*) | **`+44.5 pp` (`3.04x`)** |
+| **`GSM8K` `\boxed{}` Format Rate** | `36.2%` | **`98.3%`** (`nf4+LoRA`) | **`+62.1 pp`** |
 | **LoRA Merge Speedup (`bs=1`)** | `25.1 tok/s` (`nf4+LoRA`) | **`61.5 tok/s`** (`nf4` merged) | **`2.45x` faster** |
 | **Peak Throughput (`bs=48`)** | `1,043.5 tok/s` (`nf4+LoRA`) | **`1,639.8 tok/s`** (`bf16` merged) | **`1.57x` faster** |
+
+*\*`GSM8K` `bf16` merged scored `65.1%` norm (`49.1%` strict, `98.1%` `\boxed{}`); `bf16` merged and `nf4+LoRA` are statistically tied on `GSM8K` norm (`p = 0.372`).*
 
 ---
 
@@ -42,14 +44,26 @@ End-to-end **post-training (QLoRA SFT + GRPO RLVR + DoRA/QDoRA)** and **quantize
 
 ```mermaid
 flowchart LR
-    A["NuminaMath-CoT\n(859k raw train)"] --> B["Audit, Clean & Quarantine\n(782k train, 0 leakage)"]
-    B --> C["QLoRA SFT (Unsloth)\n4-bit NF4, r=16, 1.0 ep"]
-    C --> D["GRPO / RLVR (R1)\n200 steps, boxed reward"]
-    D --> E["KL-Free Ablation (R2)\nbeta=0.0 drift check"]
-    D --> F["Exact bf16 Merge\n& Safetensors Check"]
-    F --> G["MATH-500 & GSM8K\nWilson CI + McNemar"]
-    F --> H["Inference Runtime Bench\nbf16 vs NF4 vs INT8 vs LoRA"]
+    A["NuminaMath-CoT\n(859k raw train)"] --> B["Audit, Clean & Dedup\n(782k train / 2k val / 100 test)"]
+    B -->|"train_50k subset"| C["QLoRA SFT (Unsloth)\nNF4, r=16, 1.0 ep (3,099 steps)"]
+    B -->|"2k unseen prompts\n(rl/prepare_data.py)"| D["GRPO R1 (beta=0.0)\nckpt-200, boxed reward"]
+    C --> D
+    B -->|"2k new unseen prompts"| E["GRPO R2 (beta=0.0)\nckpt-150 (policy drift)"]
+    D --> E
+    C -.->|"smoke / ablation"| X["DoRA / QDoRA\n(scripts/train_dora.py)"]
+    C -->|"nf4+LoRA"| G["MATH-500 & GSM8K\n(Wilson CI + McNemar)"]
+    D -->|"nf4+LoRA"| G
+    E -->|"nf4+LoRA"| G
+    D -->|"ckpt-200"| F["bf16 Merge\n(safetensors check)"]
+    F -->|"bf16 / nf4 merged"| G
+    F -->|"bf16 / nf4 / int8 merged"| H["Inference Runtime Bench\n(CUDA events)"]
+    D -->|"nf4+LoRA"| H
 ```
+
+> **Architecture Notes & Known Caveats:**
+> - **SFT subset vs full pool:** `train50k_1ep_r16` trained 1.0 epoch on `train_50k.parquet` (50k stratified subset), not all 782k rows; `rl/prepare_data.py` draws disjoint 2k-prompt RL sets from the remaining `train.parquet` pool.
+> - **KL-free GRPO (`beta = 0.0` in both R1 and R2):** Loading `PeftModel` directly on top of the 4-bit raw base model makes `disable_adapter()` revert to the *raw base* model instead of the SFT policy. Setting `beta = 0.0` avoided pulling back to raw base, but left Round 2 without a KL anchor (causing `L2: -10` drift). A proper fix is merging SFT into a separate reference checkpoint and setting `beta > 0`.
+> - **Train vs merge precision:** SFT and GRPO adapters were trained on 4-bit `NF4` base weights (`load_in_4bit=True`), while `inference/merge_adapter.py` merges `GRPO-200` (`checkpoint-200`) into `bf16` weights.
 
 ---
 
@@ -249,7 +263,7 @@ All timings are CUDA-event synchronized after warmup (`inference/bench_runtime.p
 
 ## Project Layout
 
-Packaged cleanly with [`pyproject.toml`](pyproject.toml) (`mathllm==0.1.0`), zero `sys.path` hacks, and zero dynamic `importlib` script loaders (`27/27` unit tests passing).
+Packaged cleanly with [`pyproject.toml`](pyproject.toml) (`mathllm==0.1.0`), zero `sys.path` hacks, and zero dynamic `importlib` script loaders (`29/29` unit tests passing).
 
 <details>
 <summary><b>Expand repository tree</b></summary>
@@ -331,7 +345,7 @@ Packaged cleanly with [`pyproject.toml`](pyproject.toml) (`mathllm==0.1.0`), zer
 # 0. Install local package in editable mode (once per environment)
 pip install -e . --no-deps
 
-# 1. Run unit tests (27 tests)
+# 1. Run unit tests (29 tests)
 pytest -q tests/
 
 # 2. QLoRA SFT (dry-run then 1,000-step pilot)
